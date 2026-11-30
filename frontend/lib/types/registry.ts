@@ -44,6 +44,7 @@ export interface Candidate {
   kind: "수입신고서" | "시험성적서";
   filename: string;
   doc_id: string;
+  sha256: string;
   receipt_no: string;
   model: string;
   product_ko: string;
@@ -75,6 +76,7 @@ export interface CommitOut {
   products: number;
   records: string[];
   skipped: string[];
+  already: number; // 같은 내용이 이미 등록됨(드라이브 동기화·이전 올리기)
   rejudged: number;
   drive: DriveStatus;
 }
@@ -144,6 +146,7 @@ export interface DriveSyncOut {
   skipped: string[];
   other: Record<string, number>;
   warnings: number;
+  already: number;
   law: LawStatus;
   rejudged: number;
 }

@@ -73,7 +73,7 @@ export function RecordUpload({
     setError(null);
     try {
       const out = await commitRegistry(data.upload_id, Object.values(edits));
-      setDone(R.done(out.products, out.records.length, out.rejudged));
+      setDone(R.done(out.products, out.records.length, out.rejudged, out.already));
       onDone();
     } catch (e) {
       setError(e);

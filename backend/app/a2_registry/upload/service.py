@@ -7,8 +7,11 @@
   수입신고서 → 제품(products). 검사종류가 '정밀'이면 실적(records)도: 실적번호 = 접수번호, 승인일 = 신고수리일.
   시험성적서 → 실적의 검체(재질·부위·색상)·승인일.
   실적 재질 = 그 실적으로 승인된 재질만(RULES 11-8).
+- 중복 등록 막기: 등록한 서류의 내용 해시(sha256)를 DATA_DIR/registry/registered.json에 남긴다.
+  수동 올리기와 드라이브 동기화(drive_sync)가 같은 내용이면 두 번째는 등록하지 않고 "이미 등록됨"으로 센다.
 """
 
+import hashlib
 import json
 import re
 import uuid
@@ -30,6 +33,49 @@ PROMPT_REPORT = "a2_registry/read_test_report"
 MAX_CHARS = 20000
 W_AI_OFF = "AI 판독 꺼짐 - 값을 직접 입력하세요"
 W_READ_FAIL = "서류 판독 실패 - 파일 확인 필요"
+W_ALREADY = "이미 등록된 서류(같은 내용) - 다시 등록하지 않음"
+
+
+def _no_nulls(v: object) -> object:
+    if isinstance(v, dict):
+        return {k: ("" if x is None else _no_nulls(x)) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_no_nulls(x) for x in v]
+    return v
+
+
+def content_hash(data: bytes) -> str:
+    """내용 해시. JSON은 공백·키 순서·null 표기와 상관없이 같은 내용이면 같은 값(드라이브·수동 올리기 비교용)."""
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return hashlib.sha256(data).hexdigest()
+    canon = json.dumps(_no_nulls(body), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _registered_path() -> Path:
+    return get_settings().data_path / "registry" / "registered.json"
+
+
+def registered_hashes() -> dict[str, str]:
+    """등록한 서류 내용 해시 → 접수번호."""
+    p = _registered_path()
+    try:
+        return dict(json.loads(p.read_text(encoding="utf-8"))) if p.exists() else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def _remember(hashes: dict[str, str]) -> None:
+    if not hashes:
+        return
+    p = _registered_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        json.dumps({**registered_hashes(), **hashes}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )
 
 
 def _kind_by_name(filename: str) -> str | None:
@@ -203,7 +249,9 @@ def create_upload(
 ) -> dict:
     """models: 파일 이름 → 모델(드라이브 모델 폴더 이름). 판독 값에 모델이 없을 때만 쓴다."""
     cands: list[Candidate] = []
+    done = registered_hashes()
     for filename, data in files:
+        sha = content_hash(data)
         doc_id, path = save_original(shipper_id, data, filename)
         kind, parsed, parser, warns = read_file(path, filename)
         c = make_candidate(
@@ -211,6 +259,9 @@ def create_upload(
         )
         if not c.model and models and models.get(filename):
             c.model = models[filename].upper()
+        c.sha256 = sha
+        if sha in done:
+            c.warnings.append(W_ALREADY)
         cands.append(c)
     upload_id = uuid.uuid4().hex[:12]
     body = {
@@ -262,10 +313,18 @@ def commit_upload(upload_id: str, edits: list[dict]) -> dict:
         raise AppError("not_found", "등록 후보가 없습니다. 다시 올려 주세요.", 404)
     shipper_id = body["shipper_id"]
     by_id = {e.get("cand_id"): e for e in edits}
-    saved_products, saved_records, skipped = 0, [], []
+    saved_products, saved_records, skipped, already = 0, [], [], 0
+    done = registered_hashes()
+    new_hashes: dict[str, str] = {}
     for raw in body["candidates"]:
-        c = Candidate.model_validate({**raw, **by_id.get(raw["cand_id"], {})})
-        if by_id.get(c.cand_id, {}).get("skip"):
+        edit = by_id.get(raw["cand_id"], {})
+        c = Candidate.model_validate({**raw, **edit})
+        if edit.get("skip"):
+            continue
+        # 같은 내용이 이미 등록됨(드라이브 동기화·이전 올리기). 담당자가 칸을 고쳤으면 고친 값으로 등록한다
+        changed = any(k not in ("cand_id",) for k in edit)
+        if c.sha256 and (c.sha256 in done or c.sha256 in new_hashes) and not changed:
+            already += 1
             continue
         if not c.receipt_no:
             skipped.append(f"{c.filename}: 접수번호 없음")
@@ -291,14 +350,20 @@ def commit_upload(upload_id: str, edits: list[dict]) -> dict:
             )
             saved_products += 1
             if c.inspection_type != "정밀":
+                if c.sha256:
+                    new_hashes[c.sha256] = c.receipt_no
                 continue
         got = store.get_record(c.receipt_no)
         rec = _merge_record(got[0] if got else None, c)
         records.save(rec, shipper_id)
         saved_records.append(rec.record_no)
+        if c.sha256:
+            new_hashes[c.sha256] = c.receipt_no
+    _remember(new_hashes)
     return {
         "shipper_id": shipper_id,
         "products": saved_products,
         "records": saved_records,
         "skipped": skipped,
+        "already": already,
     }

@@ -16,6 +16,7 @@ from pydantic import Field as PField
 
 from app.a1_history.rows import service as rows_service
 from app.a2_registry.alerts import service as alerts
+from app.a2_registry.drive_sync import service as drive_sync
 from app.a2_registry.drive_sync.router import router as drive_sync_router
 from app.a2_registry.factory_codes.router import router as factory_codes_router
 from app.a2_registry.law_codes import service as law_codes
@@ -64,6 +65,8 @@ def commit(upload_id: str, body: CommitIn) -> dict:
     out["drive"] = drive.status()
     if out["drive"]["ok"]:
         for c in up.get("candidates", []):
+            if upload.W_ALREADY in c.get("warnings", []):
+                continue  # 이미 등록된 같은 서류는 사본을 또 올리지 않는다
             folder = store_folder(out["shipper_id"], c)
             path = next(
                 iter(sorted((records_dir(out["shipper_id"])).glob(f"{c['doc_id']}_*"))), None
@@ -80,10 +83,12 @@ def records_dir(shipper_id: str):
 
 
 def store_folder(shipper_id: str, c: dict) -> list[str]:
-    """드라이브 폴더(RULES 11-1): {화주}/재질 시험성적서/, {화주}/현품사진 및 한글표시 사항/{모델}/"""
+    """드라이브 폴더(RULES 11-1): {화주}/재질 시험성적서/, {화주}/현품사진 및 한글표시 사항/{모델}/
+    {화주}는 기업 설정의 드라이브 폴더 이름(예: A기업). 쓰기는 core drive.upload가 쓰기용 드라이브 안에서만 한다."""
+    folder = drive_sync.shipper_folder_names(shipper_id)[0]
     if c.get("kind") == "시험성적서":
-        return [shipper_id, "재질 시험성적서"]
-    return [shipper_id, "현품사진 및 한글표시 사항", c.get("model") or "모델 미상"]
+        return [folder, "재질 시험성적서"]
+    return [folder, drive_sync.MODEL_DOCS_DIR, c.get("model") or "모델 미상"]
 
 
 @router.get("/records")

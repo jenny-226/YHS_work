@@ -3,13 +3,17 @@
 위치: 서류 접수(DRIVE_INBOX_FOLDER_ID) / {화주 폴더} / 현품사진 및 한글표시 사항 / {모델명} /
   - 수입신고서*.json, 시험성적서*.json (모델 폴더 바로 아래)
   - 정밀실적*/ 하위 폴더 안의 *.json (시험성적서·수입신고서 판독 JSON)
-- 화주 폴더 이름: '{화주ID}기업'(공유 드라이브 지도 11/28) → 없으면 '{화주ID}'.
+- 화주 폴더 이름: 4번 기업 설정(get_rules)의 `drive_folder_name`(예: A기업) → 없으면 '{화주ID}기업'(공유 드라이브
+  지도 11/28) → '{화주ID}'. 설정 키는 JUJ에 추가 요청(rules/*.json). 화주 실명은 쓰지 않는다(가명 폴더 이름만).
+- 정밀실적 폴더가 비어 있으면 그냥 건너뛴다.
 - **읽기만 한다.** 공유본은 읽기 전용(core drive 11/30 규칙). 폴더를 만들거나 옮기지 않는다.
 - JSON만 등록한다(기존 도구 판독 JSON 형식, AI 안 씀). PDF·사진은 세어서 알려 주기만 한다
   (PDF는 화면의 [수입신고서·성적서 올리기]로 — 그쪽이 AI 판독·화주명 가리기를 거친다).
 - 등록은 upload.create_upload → commit_upload를 그대로 쓴다(화면으로 올린 것과 같은 규칙·근거).
   재질 코드는 법령자료 재질 코드표(law_codes)로 채우고 확인한다.
-- 이미 가져온 드라이브 파일(id)은 DATA_DIR/registry/drive_seen.json에 기록해 다시 가져오지 않는다(force면 다시).
+- 이미 가져온 드라이브 파일은 DATA_DIR/registry/drive_seen.json에 `id:버전(md5·수정 시각)`으로 기록해 다시 받지 않는다.
+  드라이브에서 파일 내용이 바뀌면 버전이 달라져 다시 읽는다(force면 전부 다시).
+- 수동 올리기와 같은 내용이면 upload가 내용 해시로 걸러 두 번 등록하지 않는다("already"로 센다).
 - 화면·로그에는 개수와 폴더 이름(모델)만 낸다. 원본 파일 내용은 내보내지 않는다.
 
 공개 함수: collect, sync_shipper
@@ -23,6 +27,7 @@ import httpx
 
 from app.a2_registry.law_codes import service as law_codes
 from app.a2_registry.upload import service as upload
+from app.a4_settings.engine.service import get_rules, rule
 from app.core.config import get_settings
 from app.core.storage import drive, google_auth
 
@@ -34,7 +39,44 @@ ListFn = Callable[[str], list[dict]]
 
 
 def shipper_folder_names(shipper_id: str) -> list[str]:
-    return [f"{shipper_id}기업", shipper_id]
+    """드라이브 화주 폴더 이름 후보(앞에서부터 찾는다). 기업 설정 drive_folder_name이 첫 번째."""
+    names: list[str] = []
+    try:
+        configured = rule(get_rules(shipper_id), "drive_folder_name", "")
+    except Exception:  # noqa: BLE001 - 설정을 못 읽어도 기본 이름으로 찾는다
+        configured = ""
+    for n in (str(configured or "").strip(), f"{shipper_id}기업", shipper_id):
+        if n and n not in names:
+            names.append(n)
+    return names
+
+
+def version(f: dict) -> str:
+    """드라이브 파일 버전(내용이 바뀌면 달라짐): md5 → 수정 시각 → 없으면 id만."""
+    return f"{f['id']}:{f.get('md5Checksum') or f.get('modifiedTime') or ''}"
+
+
+def list_with_version(folder_id: str, h: dict[str, str]) -> list[dict]:
+    """폴더 안 항목 + md5·수정 시각(읽기만). core drive.list_children은 이 칸을 주지 않아 여기서 직접 부른다."""
+    out: list[dict] = []
+    token = ""
+    while True:
+        params = {
+            "q": f"'{folder_id}' in parents and trashed = false",
+            "fields": "nextPageToken,files(id,name,mimeType,md5Checksum,modifiedTime)",
+            "pageSize": 200,
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        if token:
+            params["pageToken"] = token
+        r = httpx.get(drive.API, params=params, headers=h, timeout=30)
+        r.raise_for_status()
+        body = r.json()
+        out += body.get("files", [])
+        token = body.get("nextPageToken", "")
+        if not token:
+            return out
 
 
 def _is_folder(f: dict) -> bool:
@@ -70,7 +112,9 @@ def collect(root: str, shipper_id: str, list_fn: ListFn) -> dict:
         name = str(f.get("name", ""))
         low = name.lower()
         if low.endswith(".json"):
-            out["files"].append({"id": f["id"], "name": name, "model": model, "where": where})
+            out["files"].append(
+                {"id": f["id"], "name": name, "model": model, "where": where, "ver": version(f)}
+            )
         elif low.endswith(".pdf"):
             other["pdf"] = other.get("pdf", 0) + 1
         elif low.endswith((".png", ".jpg", ".jpeg")):
@@ -87,7 +131,7 @@ def collect(root: str, shipper_id: str, list_fn: ListFn) -> dict:
             name = str(f.get("name", ""))
             if _is_folder(f):
                 if name.startswith(PRECISE_PREFIX):
-                    for g in list_fn(f["id"]):
+                    for g in list_fn(f["id"]):  # 비어 있으면 아무것도 안 함
                         if not _is_folder(g):
                             take(g, model, name)
                 continue
@@ -159,6 +203,7 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         "skipped": [],
         "other": {},
         "warnings": 0,
+        "already": 0,
     }
     st = drive.status()
     if not st["ok"]:
@@ -170,7 +215,7 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         return res
     root = get_settings().drive_inbox_folder_id
     try:
-        found = collect(root, shipper_id, lambda fid: drive.list_children(fid, h))
+        found = collect(root, shipper_id, lambda fid: list_with_version(fid, h))
     except httpx.HTTPError as e:
         res["reason"] = f"드라이브를 읽지 못함: {type(e).__name__}"
         return res
@@ -181,7 +226,7 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         res["reason"] = found["reason"]
         return res
     seen = {} if force else _load_seen()
-    todo = [f for f in found["files"] if f["id"] not in seen]
+    todo = [f for f in found["files"] if seen.get(f["id"]) != f["ver"]]
     files: list[tuple[str, bytes]] = []
     models: dict[str, str] = {}
     try:
@@ -205,6 +250,11 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
     )
     res["warnings"] = sum(len(c["warnings"]) for c in up["candidates"])
     out = upload.commit_upload(up["upload_id"], [])
-    res.update(products=out["products"], records=out["records"], skipped=out["skipped"])
-    _save_seen({**_load_seen(), **{f["id"]: f"{f['model']}/{f['name']}" for f in todo}})
+    res.update(
+        products=out["products"],
+        records=out["records"],
+        skipped=out["skipped"],
+        already=out.get("already", 0),
+    )
+    _save_seen({**_load_seen(), **{f["id"]: f["ver"] for f in todo}})
     return res

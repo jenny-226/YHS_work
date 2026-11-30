@@ -62,6 +62,7 @@ export const REGISTRY = {
     other: (pdf: number) =>
       pdf ? `드라이브의 PDF ${pdf}개는 자동 등록하지 않습니다(필요하면 [수입신고서·성적서 올리기]).` : "",
     warnings: (n: number) => (n ? `확인 필요 표시 ${n}건(재질 코드명·코드 판독 등)` : ""),
+    already: (n: number) => (n ? `이미 등록된 서류 ${n}건은 다시 등록하지 않았습니다` : ""),
     failed: (reason: string) => `드라이브에서 가져오지 못했습니다: ${reason}`,
     law: (n: number, file: string) => (n ? `법령자료 재질 코드 ${n}개 (${file})` : "법령자료 재질 코드표 없음"),
   },
@@ -95,7 +96,8 @@ export const REGISTRY = {
     register: "등록",
     registering: "등록하는 중…",
     skip: "빼기",
-    done: (p: number, r: number, j: number) => `등록 완료: 제품 ${p}건, 실적 ${r}건 · 검역이력 ${j}행 다시 판단`,
+    done: (p: number, r: number, j: number, a = 0) =>
+      `등록 완료: 제품 ${p}건, 실적 ${r}건 · 검역이력 ${j}행 다시 판단${a ? ` · 이미 등록된 서류 ${a}건 제외` : ""}`,
     drop: "수입신고서·시험성적서(PDF 또는 판독 JSON)를 고르세요",
     reading: "판독하는 중…",
     needCheck: "확인 필요",

@@ -51,6 +51,7 @@ class Candidate(BaseModel):
     kind: Literal["수입신고서", "시험성적서"]
     filename: str
     doc_id: str = ""  # 저장한 원본(로컬 사본) id
+    sha256: str = ""  # 파일 내용 해시. 수동 올리기·드라이브 동기화 중복 등록 막기
     receipt_no: str = ""
     model: str = ""
     product_ko: str = ""

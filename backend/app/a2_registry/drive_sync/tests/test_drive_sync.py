@@ -84,7 +84,7 @@ def test_sync_registers_once(db, monkeypatch):
 
     monkeypatch.setattr(drive, "status", lambda: {"ok": True, "reason": ""})
     monkeypatch.setattr(google_auth, "headers", lambda: {"Authorization": "x"})
-    monkeypatch.setattr(drive, "list_children", lambda fid, h: TREE.get(fid, []))
+    monkeypatch.setattr(service, "list_with_version", lambda fid, h: TREE.get(fid, []))
     monkeypatch.setattr(drive, "download", lambda fid, h: json.dumps(FILES[fid]).encode())
     monkeypatch.setattr(law_codes, "material_code_map", lambda: {"폴리프로필렌": "D1000003000000"})
 
@@ -106,3 +106,44 @@ def test_sync_without_drive_changes_nothing(db, monkeypatch):
     monkeypatch.setattr(drive, "status", lambda: {"ok": False, "reason": "token.json 없음"})
     res = service.sync_shipper("A", set())
     assert not res["ok"] and "드라이브 미연결" in res["reason"]
+
+
+def test_folder_name_from_shipper_settings(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        service, "get_rules", lambda sid: SimpleNamespace(drive_folder_name="가명폴더")
+    )
+    assert service.shipper_folder_names("A") == ["가명폴더", "A기업", "A"]
+    monkeypatch.setattr(service, "get_rules", lambda sid: SimpleNamespace())
+    assert service.shipper_folder_names("A") == ["A기업", "A"]
+
+
+def test_changed_file_is_read_again_and_manual_duplicate_skipped(db, monkeypatch):
+    import copy
+
+    from app.a2_registry.law_codes import service as law_codes
+    from app.a2_registry.upload.service import W_ALREADY, commit_upload, create_upload
+    from app.core.storage import drive, google_auth
+
+    tree = copy.deepcopy(TREE)
+    files = copy.deepcopy(FILES)
+    monkeypatch.setattr(drive, "status", lambda: {"ok": True, "reason": ""})
+    monkeypatch.setattr(google_auth, "headers", lambda: {"Authorization": "x"})
+    monkeypatch.setattr(service, "list_with_version", lambda fid, h: tree.get(fid, []))
+    monkeypatch.setattr(drive, "download", lambda fid, h: json.dumps(files[fid]).encode())
+    monkeypatch.setattr(law_codes, "material_code_map", lambda: {})
+
+    assert service.sync_shipper("A", set())["new"] == 2
+
+    # 같은 내용을 화면에서 다시 올리면 "이미 등록됨"으로 걸러진다
+    up = create_upload("A", [("수입신고서.json", json.dumps(DECL).encode())], set())
+    assert W_ALREADY in up["candidates"][0]["warnings"]
+    out = commit_upload(up["upload_id"], [])
+    assert out["already"] == 1 and out["products"] == 0
+
+    # 드라이브에서 파일이 바뀌면(버전 다름) 다시 읽는다
+    tree["m1"][0] = {**tree["m1"][0], "md5Checksum": "new"}
+    files["f1"]["data"]["maker_address"] = "NO. 2 ROAD"
+    again = service.sync_shipper("A", set())
+    assert again["new"] == 1 and again["products"] == 1
