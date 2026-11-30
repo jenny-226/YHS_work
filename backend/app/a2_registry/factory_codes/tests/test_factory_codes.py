@@ -1,4 +1,4 @@
-"""해외제조업소 코드 갱신 (A2-5, RULES 11-8-1). 가상 코드만 쓴다."""
+"""해외제조업소 코드 갱신 (A2-5, RULES 11-8-1). 테스트용 코드만 쓴다."""
 
 from datetime import date
 
@@ -47,11 +47,17 @@ def db(tmp_path, monkeypatch):
 def test_list_marks_unknown_and_alert_sent_once(db, monkeypatch):
     from app.a2_registry.alerts import service as alerts
     from app.a2_registry.factory_codes import service
+    from app.a2_registry.records import service as records
+    from app.core.schema.record import Record
     from app.core.storage import gmail
 
     today = date(2026, 11, 25)
+    assert service.list_factories(today=today) == [], "가상 샘플 코드는 더 이상 넣지 않는다"
+    records.save(
+        Record(record_no="202300000101", factory_code="CN111111111", factory_name="ALPHA CO."), "A"
+    )
     rows = {f.code: f for f in service.list_factories(today=today)}
-    assert rows, "samples/mfds/factories.json 가상 코드가 보여야 한다"
+    assert list(rows) == ["CN111111111"]
     code = sorted(rows)[0]
     assert rows[code].status == "확인 필요" and rows[code].expires_on is None
 
@@ -70,3 +76,14 @@ def test_list_marks_unknown_and_alert_sent_once(db, monkeypatch):
     assert "[해외제조업소 코드]" in sent_mail[0]
     # 같은 코드·같은 단계는 다시 보내지 않는다
     assert alerts.send(None, "전체", today=today)["sent"] == 0
+
+
+def test_dummy_factories_hidden(db):
+    from app.a2_registry.factory_codes import service
+    from app.core.storage import work_db_more as store
+
+    store.save_factory(
+        {"code": "CN900000001", "name": "VIRTUAL APPLIANCE", "source": "samples(가상)"}
+    )
+    store.save_factory({"code": "CN222222222", "name": "BETA CO.", "source": "실적"})
+    assert [f.code for f in service.list_factories(today=date(2026, 11, 25))] == ["CN222222222"]

@@ -67,7 +67,10 @@ def expiring(
     today = today or date.today()
     stages = get_settings().alert_days
     limit = within_days if within_days is not None else (max(stages) if stages else 90)
-    pool = records.list_records(shipper_id, today=today)
+    # 더미(가상) 실적은 알림 대상에서 뺀다(HS 요청 11/30)
+    pool = [
+        r for r in records.list_records(shipper_id, today=today) if not records.record_is_dummy(r)
+    ]
     out: list[AlertItem] = []
     for rec in pool:
         exp = records.to_date(rec.expires_on)

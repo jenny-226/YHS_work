@@ -123,3 +123,44 @@ export interface SendOut {
   skipped: number;
   reason: string;
 }
+
+// 드라이브 공유본 연동 (A2-4, HS 요청 11/30)
+export interface LawStatus {
+  loaded: boolean;
+  count: number;
+  file: string;
+  as_of: string;
+}
+
+export interface DriveSyncOut {
+  ok: boolean;
+  reason: string;
+  path: string;
+  models: number;
+  found: number;
+  new: number;
+  products: number;
+  records: string[];
+  skipped: string[];
+  other: Record<string, number>;
+  warnings: number;
+  law: LawStatus;
+  rejudged: number;
+}
+
+// 등록된 수입신고서 항목(제품별)
+export interface ImportDeclItem {
+  model: string;
+  product_ko: string;
+  product_en: string;
+  materials: string[];
+  material_codes: string[];
+  maker_code: string;
+  maker_name: string;
+  maker_address: string;
+  receipt_no: string;
+  receipt_date: string;
+  accepted_date: string;
+  inspection_type: string;
+  source: string;
+}

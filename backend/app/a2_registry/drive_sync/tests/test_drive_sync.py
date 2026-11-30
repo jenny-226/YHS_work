@@ -1,0 +1,108 @@
+"""드라이브 모델 폴더 → 수입신고서·시험성적서 등록 (드라이브는 가짜 목록으로 대신)."""
+
+import json
+
+import pytest
+
+from app.a2_registry.drive_sync import service
+
+DIR = "application/vnd.google-apps.folder"
+TREE = {
+    "root": [{"id": "sA", "name": "A기업", "mimeType": DIR}],
+    "sA": [{"id": "docs", "name": "현품사진 및 한글표시 사항", "mimeType": DIR}],
+    "docs": [{"id": "m1", "name": "RC-100", "mimeType": DIR}],
+    "m1": [
+        {"id": "f1", "name": "수입신고서.json", "mimeType": "application/json"},
+        {"id": "f2", "name": "라벨.json", "mimeType": "application/json"},
+        {"id": "f3", "name": "현품.jpg", "mimeType": "image/jpeg"},
+        {"id": "p1", "name": "정밀실적 202300000777", "mimeType": DIR},
+    ],
+    "p1": [
+        {"id": "f4", "name": "시험성적서.json", "mimeType": "application/json"},
+        {"id": "f5", "name": "시험성적서.pdf", "mimeType": "application/pdf"},
+    ],
+}
+DECL = {
+    "kind": "수입신고서",
+    "data": {
+        "receipt_no": "202300000777",
+        "receipt_date": "2023-04-10",
+        "accepted_date": "2023-04-25",
+        "inspection_type": "정밀",
+        "product_en": "ELECTRIC RICE COOKER",
+        "product_ko": "전기밥솥",
+        "materials": [{"code": "", "name": "폴리프로필렌"}],
+        "maker_code": "CN111111111",
+        "maker_name": "ALPHA CO.",
+        "maker_address": "NO. 1 ROAD",
+    },
+}
+REPORT = {
+    "kind": "시험성적서",
+    "data": {
+        "receipt_no": "202300000777",
+        "approval_date": "2023-04-25",
+        "samples": [{"material": "폴리프로필렌", "part": "뚜껑", "color": None, "remark": ""}],
+        "models": [],
+    },
+}
+FILES = {"f1": DECL, "f4": REPORT}
+
+
+def test_collect_finds_decl_report_and_precise_folder():
+    got = service.collect("root", "A", lambda fid: TREE.get(fid, []))
+    assert got["ok"] and got["models"] == 1
+    assert [(f["id"], f["model"]) for f in got["files"]] == [("f1", "RC-100"), ("f4", "RC-100")]
+    assert got["other"] == {"image": 1, "pdf": 1}
+
+
+def test_collect_reports_missing_shipper():
+    got = service.collect("root", "B", lambda fid: TREE.get(fid, []))
+    assert not got["ok"] and "B기업" in got["reason"]
+
+
+@pytest.fixture()
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DRIVE_INBOX_FOLDER_ID", "root")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    from app.core.storage import local_db
+
+    local_db.migrate()
+    yield
+    get_settings.cache_clear()
+
+
+def test_sync_registers_once(db, monkeypatch):
+    from app.a2_registry.law_codes import service as law_codes
+    from app.a2_registry.products.service import products_for
+    from app.a2_registry.records.service import get_record
+    from app.core.storage import drive, google_auth
+
+    monkeypatch.setattr(drive, "status", lambda: {"ok": True, "reason": ""})
+    monkeypatch.setattr(google_auth, "headers", lambda: {"Authorization": "x"})
+    monkeypatch.setattr(drive, "list_children", lambda fid, h: TREE.get(fid, []))
+    monkeypatch.setattr(drive, "download", lambda fid, h: json.dumps(FILES[fid]).encode())
+    monkeypatch.setattr(law_codes, "material_code_map", lambda: {"폴리프로필렌": "D1000003000000"})
+
+    res = service.sync_shipper("A", set())
+    assert res["ok"] and res["new"] == 2 and res["products"] == 1
+    assert res["records"] == ["202300000777", "202300000777"]
+    prod = products_for("A")[0]
+    assert prod["model"] == "RC-100" and prod["material_codes"] == ["D1000003000000"]
+    rec = get_record("202300000777")
+    assert rec.factory_code == "CN111111111" and rec.sample_parts[0].part == "뚜껑"
+
+    again = service.sync_shipper("A", set())
+    assert again["ok"] and again["new"] == 0 and again["products"] == 0
+
+
+def test_sync_without_drive_changes_nothing(db, monkeypatch):
+    from app.core.storage import drive
+
+    monkeypatch.setattr(drive, "status", lambda: {"ok": False, "reason": "token.json 없음"})
+    res = service.sync_shipper("A", set())
+    assert not res["ok"] and "드라이브 미연결" in res["reason"]

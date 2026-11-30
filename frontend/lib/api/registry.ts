@@ -4,7 +4,10 @@ import type {
   AlertsOut,
   Candidate,
   CommitOut,
+  DriveSyncOut,
   FactoryCode,
+  ImportDeclItem,
+  LawStatus,
   MailPreview,
   PreciseRecord,
   SendOut,
@@ -56,3 +59,17 @@ export const patchFactory = (code: string, registeredOn: string | null) =>
 
 export const sendAlerts = (shipperId: string) =>
   api<SendOut>(`/registry/alerts/send${qs({ shipper_id: shipperId })}`, { method: "POST" });
+
+// 드라이브 공유본 연동 (A2-4): 서류 접수 › {화주} › 현품사진 및 한글표시 사항 › {모델} 의 JSON, 법령자료 재질 코드표
+export const syncDrive = (shipperId: string, force = false) =>
+  api<DriveSyncOut>(`/registry/drive/sync${qs({ shipper_id: shipperId, force: force ? "true" : undefined })}`, {
+    method: "POST",
+  });
+
+export const getLawStatus = () => api<LawStatus>("/registry/law/status");
+
+export const refreshLaw = () =>
+  api<LawStatus & { ok: boolean; reason: string }>("/registry/law/refresh", { method: "POST" });
+
+export const getProducts = (shipperId: string, model?: string) =>
+  api<ImportDeclItem[]>(`/registry/products${qs({ shipper_id: shipperId, model })}`);

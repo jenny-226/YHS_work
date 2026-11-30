@@ -4,22 +4,26 @@
 - 만료일 = 등록(갱신)일 + FACTORY_CODE_VALID_YEARS(기본 2년).
   근거: 수입식품안전관리 특별법 시행규칙(해외제조업소 등록 유효기간) — 최신본 확인 필요.
 - 등록일을 모르면 만료일을 추측하지 않고 "확인 필요"로 둔다.
-- 코드 목록은 등록된 실적·제품(수입신고서·성적서)의 제조업소 코드와 samples/mfds/factories.json(가상)에서 모은다.
+- 코드 목록은 등록된 실적·제품(수입신고서·성적서, 드라이브 모델 폴더 포함)의 제조업소 코드에서만 모은다.
+  가상 샘플(samples/mfds/factories.json)은 더 이상 넣지 않고, 더미 표시가 있는 코드는 목록에서 뺀다(HS 요청 11/30).
   이미 저장된 등록일(담당자 입력)은 덮어쓰지 않는다.
 
 공개 함수(다른 영역·alerts는 이것만): expires_on, status_for, list_factories, update_registered_on
 """
 
-import json
 from datetime import date
 
 from app.a2_registry.factory_codes.models import FactoryCode, FactoryStatus
-from app.a2_registry.records.service import to_date
-from app.core.config import REPO_ROOT, get_settings
+from app.a2_registry.records.service import is_dummy, record_is_dummy, to_date
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.storage import work_db_more as store
 
-SAMPLE_FILE = REPO_ROOT / "samples" / "mfds" / "factories.json"
+DUMMY_SOURCE = "samples(가상)"  # 예전에 가상 샘플에서 넣은 줄의 출처 표시
+
+
+def row_is_dummy(row: dict) -> bool:
+    return row.get("source") == DUMMY_SOURCE or is_dummy(row.get("name"), row.get("address"))
 
 
 def expires_on(registered_on: date, years: int | None = None) -> date:
@@ -47,18 +51,20 @@ def status_for(
 
 
 def _discovered() -> dict[str, dict]:
-    """등록 데이터·가상 샘플에서 코드 모으기. code → {name, address, source}"""
+    """등록 데이터(실적·제품)에서 코드 모으기. 더미는 뺀다. code → {name, address, source}"""
     found: dict[str, dict] = {}
 
     def add(code: str, name: str, address: str, source: str) -> None:
         code = (code or "").strip().upper()
-        if not code:
+        if not code or is_dummy(name, address):
             return
         cur = found.setdefault(code, {"name": "", "address": "", "source": source})
         cur["name"] = cur["name"] or (name or "")
         cur["address"] = cur["address"] or (address or "")
 
     for rec, _ in store.list_records():
+        if record_is_dummy(rec):
+            continue
         add(rec.factory_code, rec.factory_name, rec.factory_address, "실적")
     for p in store.list_products():
         add(
@@ -67,9 +73,6 @@ def _discovered() -> dict[str, dict]:
             p.get("maker_address", ""),
             "제품 등록",
         )
-    if SAMPLE_FILE.exists():
-        for f in json.loads(SAMPLE_FILE.read_text(encoding="utf-8")):
-            add(f.get("code", ""), f.get("name", ""), f.get("address", ""), "samples(가상)")
     return found
 
 
@@ -103,7 +106,7 @@ def list_factories(within_days: int | None = None, today: date | None = None) ->
     sync()
     today = today or date.today()
     stages = get_settings().alert_days
-    out = [_to_model(r, today, stages) for r in store.list_factories()]
+    out = [_to_model(r, today, stages) for r in store.list_factories() if not row_is_dummy(r)]
     if within_days is not None:
         out = [f for f in out if f.days_left is not None and 0 <= f.days_left <= within_days]
     order = {"만료": 0, "만료 임박": 1, "확인 필요": 2, "유효": 3}

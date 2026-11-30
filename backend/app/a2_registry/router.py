@@ -4,6 +4,8 @@ POST /registry/upload, POST /registry/upload/{upload_id}/commit
 GET /registry/records, GET·PATCH /registry/records/{record_no}, POST /registry/records/{no}/approval
 GET /registry/alerts, GET /registry/alerts/preview, POST /registry/alerts/send
 GET /registry/factories, PATCH /registry/factories/{code} (A2-5, factory_codes/router.py)
+POST /registry/drive/sync, GET /registry/products, GET·POST /registry/law/* (A2-4, drive_sync/router.py)
+조회 API는 더미(가상·시연) 자료를 내보내지 않는다(HS 요청 11/30).
 """
 
 from datetime import date
@@ -14,7 +16,9 @@ from pydantic import Field as PField
 
 from app.a1_history.rows import service as rows_service
 from app.a2_registry.alerts import service as alerts
+from app.a2_registry.drive_sync.router import router as drive_sync_router
 from app.a2_registry.factory_codes.router import router as factory_codes_router
+from app.a2_registry.law_codes import service as law_codes
 from app.a2_registry.records import service as records
 from app.a2_registry.upload import service as upload
 from app.a3_judge.material.codes import load_known_names
@@ -27,6 +31,7 @@ from app.core.unipass import client as unipass
 
 router = APIRouter(prefix="/registry", tags=["registry"])
 router.include_router(factory_codes_router)
+router.include_router(drive_sync_router)
 DEFAULT_PREFIXES = ["2BB", "2BD", "2BH", "2CE", "2BC"]  # 기존 도구에서 확인된 통지번호 앞 글자
 
 
@@ -43,7 +48,9 @@ async def upload_docs(shipper_id: str = Form(...), files: list[UploadFile] = Fil
     got = [(f.filename or "file", await f.read()) for f in files]
     if not got:
         raise AppError("invalid_input", "파일을 골라 주세요.")
-    body = upload.create_upload(shipper_id, got, load_known_names())
+    body = upload.create_upload(
+        shipper_id, got, set(load_known_names()), code_map=law_codes.material_code_map()
+    )
     body["drive"] = drive.status()
     return body
 
@@ -83,7 +90,11 @@ def store_folder(shipper_id: str, c: dict) -> list[str]:
 def list_records(
     shipper_id: str | None = None, maker: str = "", model: str = "", status: str = ""
 ) -> list[Record]:
-    recs = records.list_records(shipper_id, maker, model, status)
+    recs = [
+        r
+        for r in records.list_records(shipper_id, maker, model, status)
+        if not records.record_is_dummy(r)
+    ]
     rows = rows_service.list_history(shipper_id) if shipper_id else []
     return records.attach_uses(recs, rows)
 

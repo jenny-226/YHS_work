@@ -6,7 +6,7 @@
 연수는 설정값(RECORD_VALID_YEARS)을 쓴다. 만료 실적은 지우지 않고 status=만료로 남긴다(RULES 11-8).
 
 공개 함수(다른 영역은 이것만): parse_record_cell, format_record_cell, expires_on, is_expired,
-record_status, list_records, get_record, update_record, valid_records
+record_status, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy
 """
 
 import re
@@ -19,6 +19,8 @@ from app.core.schema.record import Record, RecordStatus, RecordUse
 from app.core.storage import work_db_more as store
 
 ACTIVE = "사용 가능"
+# 더미(가상·시연) 자료 표시: 화면 조회에서 뺀다(HS 요청 11/30). 기존 정리 스크립트 remove_virtual_all.py와 같은 표시
+DUMMY_MARKS = ("VIRTUAL", "가상", "BLTEST", "TEST TRADING", "DEMO", "MOCK TOWN", "samples")
 RECORD_RE = re.compile(r"(?P<no>\d{6,})\s*(?:\((?P<date>\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2})\))?")
 EDITABLE = {
     "factory_code",
@@ -116,6 +118,21 @@ def list_records(
             continue
         out.append(rec)
     return out
+
+
+def is_dummy(*texts: object) -> bool:
+    """글자 중 하나라도 더미 표시가 있으면 True. 순수 함수."""
+    up = " ".join(str(t) for t in texts if t).upper()
+    return any(m.upper() in up for m in DUMMY_MARKS)
+
+
+def record_is_dummy(rec: Record) -> bool:
+    return is_dummy(
+        rec.factory_name,
+        rec.factory_address,
+        rec.memo,
+        *(f"{e.ref} {e.note}" for e in rec.evidence),
+    )
 
 
 def valid_records(shipper_id: str, today: date | None = None) -> list[Record]:

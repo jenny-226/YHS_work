@@ -80,9 +80,16 @@ def read_file(
     return kind, got, "llm", warnings
 
 
-def _norm_mat(materials: list, known: set[str]) -> tuple[list[str], list[str], list[str]]:
-    """(이름 목록, 코드 목록, 경고). 이름은 가나다 순."""
+def _norm_mat(
+    materials: list, known: set[str], code_map: dict[str, str] | None = None
+) -> tuple[list[str], list[str], list[str]]:
+    """(이름 목록, 코드 목록, 경고). 이름은 가나다 순.
+    code_map(법령자료 재질 코드표, 이름 → 코드)이 있으면 빈 코드를 채우고, 코드가 다른 재질을 가리키면
+    이름 기준 + "코드 판독 확인 필요"(RULES 11-1)."""
     names, codes, warns = [], [], []
+    code_map = code_map or {}
+    by_code = {v: k for k, v in code_map.items()}
+    known = set(known) | set(code_map)
     for m in materials:
         name = (m.name if hasattr(m, "name") else str(m)).strip()
         code = (m.code if hasattr(m, "code") else "").strip()
@@ -90,6 +97,11 @@ def _norm_mat(materials: list, known: set[str]) -> tuple[list[str], list[str], l
             continue
         if known and name not in known:
             warns.append(f"재질 코드명 확인 필요: {name}")
+        if name in code_map:
+            if code and code != code_map[name] and by_code.get(code, name) != name:
+                warns.append(f"코드 판독 확인 필요: {name} ({code} → {code_map[name]})")
+                code = code_map[name]
+            code = code or code_map[name]
         if name not in names:
             names.append(name)
             codes.append(code)
@@ -111,6 +123,7 @@ def make_candidate(
     parser: str,
     warnings: list[str],
     known_materials: set[str],
+    code_map: dict[str, str] | None = None,
 ) -> Candidate:
     c = Candidate(
         cand_id=uuid.uuid4().hex[:10],
@@ -128,7 +141,7 @@ def make_candidate(
         c.product_en = data.product_en or ""
         c.product_ko = data.product_ko or ""
         c.model = model_from_name(c.product_en) or model_from_name(c.product_ko)
-        c.materials, c.material_codes, w = _norm_mat(data.materials, known_materials)
+        c.materials, c.material_codes, w = _norm_mat(data.materials, known_materials, code_map)
         c.warnings += w
         c.maker_code = (data.maker_code or "").upper()
         c.maker_name = data.maker_name or ""
@@ -150,7 +163,7 @@ def make_candidate(
         c.receipt_no = data.receipt_no
         c.sample_parts = data.samples
         mats = [s.material for s in data.samples if s.material]
-        c.materials, c.material_codes, w = _norm_mat(mats, known_materials)
+        c.materials, c.material_codes, w = _norm_mat(mats, known_materials, code_map)
         c.warnings += w
         c.approved_on = _date(data.approval_date)
         c.applied_on = _date(data.applied_date)
@@ -181,14 +194,24 @@ def save_original(shipper_id: str, data: bytes, filename: str) -> tuple[str, Pat
     return doc_id, path
 
 
-def create_upload(shipper_id: str, files: list[tuple[str, bytes]], known: set[str]) -> dict:
+def create_upload(
+    shipper_id: str,
+    files: list[tuple[str, bytes]],
+    known: set[str],
+    code_map: dict[str, str] | None = None,
+    models: dict[str, str] | None = None,
+) -> dict:
+    """models: 파일 이름 → 모델(드라이브 모델 폴더 이름). 판독 값에 모델이 없을 때만 쓴다."""
     cands: list[Candidate] = []
     for filename, data in files:
         doc_id, path = save_original(shipper_id, data, filename)
         kind, parsed, parser, warns = read_file(path, filename)
-        cands.append(
-            make_candidate(shipper_id, kind, parsed, filename, doc_id, parser, warns, known)
+        c = make_candidate(
+            shipper_id, kind, parsed, filename, doc_id, parser, warns, known, code_map
         )
+        if not c.model and models and models.get(filename):
+            c.model = models[filename].upper()
+        cands.append(c)
     upload_id = uuid.uuid4().hex[:12]
     body = {
         "upload_id": upload_id,

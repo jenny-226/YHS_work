@@ -2,12 +2,14 @@
 // 탭 2. 서류 등록·만료 알림 › 실적 현황 (DESIGN 6-1): 숫자 카드 · 필터 · 실적 표 · 수입신고서·성적서 올리기. 배치만 한다. 담당: YHS
 import { useCallback, useEffect, useState } from "react";
 
+import { DriveSync } from "@/components/registry/DriveSync";
+import { ImportDeclTable } from "@/components/registry/ImportDeclTable";
 import { RecordTable } from "@/components/registry/RecordTable";
 import { RecordUpload } from "@/components/registry/RecordUpload";
 import { Button } from "@/components/ui/Button";
 import { Card, PageHeader, StatCard, StatGrid } from "@/components/ui/Card";
 import { EmptyState, ErrorLine, Skeleton } from "@/components/ui/StateBox";
-import { space } from "@/components/ui/tokens";
+import { colors, font, space } from "@/components/ui/tokens";
 import { shippers as getShippers } from "@/lib/api/core";
 import { getRecords } from "@/lib/api/registry";
 import { T } from "@/lib/text/common";
@@ -27,6 +29,7 @@ export default function RegistryPage() {
   const [error, setError] = useState<unknown>(null);
   const [upload, setUpload] = useState(false);
   const [all, setAll] = useState<PreciseRecord[] | null>(null);
+  const [declKey, setDeclKey] = useState(0);
 
   useEffect(() => {
     getShippers()
@@ -55,7 +58,10 @@ export default function RegistryPage() {
   }, [load]);
 
   const name = shippers.find((s) => s.shipper_id === shipperId)?.display_name ?? shipperId;
-  const changed = load;
+  const changed = useCallback(() => {
+    load();
+    setDeclKey((k) => k + 1);
+  }, [load]);
   const count = (st: string) => (all ? all.filter((r) => r.status === st).length : null);
 
   return (
@@ -76,6 +82,7 @@ export default function RegistryPage() {
         <StatCard label={REGISTRY.stats.expired} value={count("만료")} tone="neutral" />
       </StatGrid>
       <Card>
+      <DriveSync shipperIds={shipperId ? [shipperId] : []} onDone={changed} />
       <div style={{ display: "flex", gap: space.sm, alignItems: "center", flexWrap: "wrap", marginBottom: space.sm }}>
         <select
           value={shipperId}
@@ -116,6 +123,11 @@ export default function RegistryPage() {
         />
       )}
       {records && records.length > 0 && <RecordTable records={records} onChanged={changed} />}
+      </Card>
+
+      <Card title={REGISTRY.decls.title}>
+        <div style={{ fontSize: font.sm, color: colors.muted, marginBottom: space.sm }}>{REGISTRY.decls.sub}</div>
+        <ImportDeclTable shipperId={shipperId} model={model} reloadKey={declKey} />
       </Card>
 
       {upload && <RecordUpload shipperId={shipperId} shipperName={name} onClose={() => setUpload(false)} onDone={changed} />}

@@ -54,6 +54,32 @@ export const REGISTRY = {
     soon: (n: number) => `만료 임박 D-${n}`,
     saved: (code: string) => `${code} 등록일을 저장했습니다`,
   },
+  drive: {
+    syncing: "드라이브 공유본(서류 접수 › 현품사진 및 한글표시 사항)에서 등록 서류를 확인하는 중…",
+    done: (o: { models: number; found: number; fresh: number; products: number; records: number }) =>
+      `드라이브 ${o.models}개 모델 폴더에서 새 서류 ${o.fresh}개 → 수입신고서 ${o.products}건, 실적 ${o.records}건 등록`,
+    upToDate: "드라이브 공유본의 등록 서류가 모두 반영되어 있습니다",
+    other: (pdf: number) =>
+      pdf ? `드라이브의 PDF ${pdf}개는 자동 등록하지 않습니다(필요하면 [수입신고서·성적서 올리기]).` : "",
+    warnings: (n: number) => (n ? `확인 필요 표시 ${n}건(재질 코드명·코드 판독 등)` : ""),
+    failed: (reason: string) => `드라이브에서 가져오지 못했습니다: ${reason}`,
+    law: (n: number, file: string) => (n ? `법령자료 재질 코드 ${n}개 (${file})` : "법령자료 재질 코드표 없음"),
+  },
+  decls: {
+    title: "수입신고서 등록 내역",
+    sub: "수입신고서에서 읽은 항목입니다. 재질 코드가 비어 있으면 법령자료 재질 코드표의 코드를 보여 줍니다.",
+    cols: {
+      model: "모델",
+      product: "제품명(한글 / 영문)",
+      material: "재질 (재질 코드)",
+      maker: "해외제조업소(코드)",
+      receipt: "접수번호",
+      receiptDate: "접수일",
+      accepted: "수리일",
+      inspection: "검사 종류",
+    },
+    empty: "등록된 수입신고서가 없습니다. 드라이브 공유본의 모델 폴더에 수입신고서.json이 있으면 탭을 열 때 자동으로 등록됩니다.",
+  },
   candidates: {
     title: (name: string) => `등록 후보 · ${name}`,
     cols: {
