@@ -1,6 +1,9 @@
 "use client";
 // 실적 표 (DESIGN 6장): 만료 실적은 취소선 + 회색. 행 수정·승인일 조회·서류검사 내역 펼치기. 담당: YHS
+// 빈 필수 칸(해외제조업소 코드·재질·승인일)은 '보완 필요', 칸을 눌러 바로 고친다(HS 요청 12/01).
 import { Fragment, useState } from "react";
+
+import { EditableCell } from "@/components/registry/EditableCell";
 
 import { Badge, type Tone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -96,6 +99,16 @@ export function RecordTable({ records, onChanged }: { records: PreciseRecord[]; 
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
+  const list = (t: string) =>
+    t
+      .split(/[,\n]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const save = async (no: string, changes: Partial<PreciseRecord>) => {
+    await patchRecord(no, changes);
+    onChanged();
+  };
+
   const lookup = async (no: string) => {
     setBusy(no);
     setError(null);
@@ -138,16 +151,51 @@ export function RecordTable({ records, onChanged }: { records: PreciseRecord[]; 
                     <td className={cls}>{r.record_no}</td>
                     <td>
                       <Badge tone={TONE[r.status]}>{r.status}</Badge>
+                      {r.missing && r.missing.length > 0 && (
+                        <div>
+                          <Badge tone="needInput" title={r.missing.join(", ")}>
+                            {REGISTRY.cell.needFix}
+                          </Badge>
+                        </div>
+                      )}
                     </td>
                     <td className={cls}>
-                      {r.factory_name} {r.factory_code && `(${r.factory_code})`}
+                      {r.factory_name}{" "}
+                      <EditableCell
+                        value={r.factory_code}
+                        required
+                        width={130}
+                        display={`(${r.factory_code})`}
+                        onSave={(t) => save(r.record_no, { factory_code: t })}
+                      />
                     </td>
-                    <td className={cls}>{r.materials.join(", ")}</td>
-                    <td>{fmtDate(r.applied_on)}</td>
+                    <td className={cls}>
+                      <EditableCell
+                        value={r.materials.join(", ")}
+                        required
+                        width={220}
+                        placeholder={REGISTRY.cell.list}
+                        onSave={(t) => save(r.record_no, { materials: list(t) })}
+                      />
+                    </td>
                     <td>
-                      {fmtDate(r.approved_on) || (
-                        <span style={{ color: colors.needCheck }}>? 확인 필요</span>
-                      )}
+                      <EditableCell
+                        value={r.applied_on ?? ""}
+                        display={fmtDate(r.applied_on)}
+                        width={110}
+                        placeholder={REGISTRY.cell.date}
+                        onSave={(t) => save(r.record_no, { applied_on: t || null })}
+                      />
+                    </td>
+                    <td>
+                      <EditableCell
+                        value={r.approved_on ?? ""}
+                        display={fmtDate(r.approved_on)}
+                        required
+                        width={110}
+                        placeholder={REGISTRY.cell.date}
+                        onSave={(t) => save(r.record_no, { approved_on: t || null })}
+                      />
                     </td>
                     <td className={cls}>{fmtDate(r.expires_on)}</td>
                     <td style={{ fontSize: font.sm }}>

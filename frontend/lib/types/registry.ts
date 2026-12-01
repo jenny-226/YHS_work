@@ -35,13 +35,24 @@ export interface PreciseRecord {
   status: RecordStatus;
   evidence: Evidence[];
   memo: string;
+  missing?: string[]; // 빈 필수 칸(보완 필요): 해외제조업소 코드·재질·승인일
 }
 
 export type CandidateState = "ok" | "need_check" | "different";
 
+// 기존 DB와 겹치는 후보의 칸 하나 (HS 요청 12/01). 승인 목록 키 = `${target}.${field}`
+export interface DiffItem {
+  target: "product" | "record";
+  field: string;
+  label: string;
+  old: string;
+  new: string;
+  change: "filled" | "changed";
+}
+
 export interface Candidate {
   cand_id: string;
-  kind: "수입신고서" | "시험성적서";
+  kind: "수입신고서" | "시험성적서" | "검역이력";
   filename: string;
   doc_id: string;
   sha256: string;
@@ -58,11 +69,18 @@ export interface Candidate {
   applied_on: string;
   approved_on: string;
   sample_parts: (SamplePart & { remark: string })[];
+  colors: string[];
   status: Record<string, CandidateState>;
   previous: Record<string, string>;
   warnings: string[];
-  parser: "json" | "llm" | "none";
+  parser: "json" | "llm" | "none" | "sheet";
+  existing: ("product" | "record")[];
+  diff: DiffItem[];
+  missing: string[];
 }
+
+/** 등록할 때 보내는 후보 수정: 고친 칸 + 뺄지 + 승인한 Diff 칸 */
+export type CandidateEdit = Partial<Candidate> & { cand_id: string; skip?: boolean; accept?: string[] };
 
 export interface UploadCandidates {
   upload_id: string;
@@ -79,6 +97,26 @@ export interface CommitOut {
   already: number; // 같은 내용이 이미 등록됨(드라이브 동기화·이전 올리기)
   rejudged: number;
   drive: DriveStatus;
+  pending: number;
+  pending_upload_id: string;
+  drive_saved?: number;
+  drive_skipped?: string[]; // 드라이브 폴더가 없어 사본을 올리지 않은 이유(폴더는 만들지 않음)
+}
+
+// 기존 검역이력 시트 이관 결과 (HS 요청 12/01)
+export interface SheetImportOut {
+  ok: boolean;
+  reason: string;
+  rows: number;
+  candidates: number;
+  products: number;
+  records: number;
+  already: number;
+  need_fix: number;
+  skipped: Record<string, number>;
+  pending: number;
+  pending_upload_id: string;
+  rejudged: number;
 }
 
 export interface AlertItem {
@@ -149,6 +187,8 @@ export interface DriveSyncOut {
   already: number;
   law: LawStatus;
   rejudged: number;
+  pending: number; // 기존 등록과 겹치고 값이 다른 서류(검수 대기)
+  pending_upload_id: string;
 }
 
 // 등록된 수입신고서 항목(제품별)
@@ -166,4 +206,8 @@ export interface ImportDeclItem {
   accepted_date: string;
   inspection_type: string;
   source: string;
+  colors: string[];
+  missing: string[]; // 빈 필수 칸
+  status: "보완 필요" | "";
+  edited?: string[]; // 담당자가 표에서 고친 칸
 }

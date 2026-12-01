@@ -6,7 +6,10 @@
 - 화주 폴더 이름: 4번 기업 설정(get_rules)의 `drive_folder_name`(예: A기업) → 없으면 '{화주ID}기업'(공유 드라이브
   지도 11/28) → '{화주ID}'. 설정 키는 JUJ에 추가 요청(rules/*.json). 화주 실명은 쓰지 않는다(가명 폴더 이름만).
 - 정밀실적 폴더가 비어 있으면 그냥 건너뛴다.
-- **읽기만 한다.** 공유본은 읽기 전용(core drive 11/30 규칙). 폴더를 만들거나 옮기지 않는다.
+- **읽기만 한다.** 공유본은 읽기 전용(core drive 11/30 규칙). 폴더를 만들거나 옮기거나 지우지 않는다.
+  화주 폴더·'현품사진 및 한글표시 사항' 폴더가 없으면 만들지 않고 이유만 돌려준다(HS 요청 12/01).
+  collect는 목록 함수(list_fn)만 받으므로 쓰기를 할 수 없다. 받기는 drive.download(GET)만 쓴다.
+- 기존 등록과 겹치고 값이 다른 서류는 바로 덮어쓰지 않고 검수 대기(pending_upload_id)로 돌린다(upload hold_diffs).
 - JSON만 등록한다(기존 도구 판독 JSON 형식, AI 안 씀). PDF·사진은 세어서 알려 주기만 한다
   (PDF는 화면의 [수입신고서·성적서 올리기]로 — 그쪽이 AI 판독·화주명 가리기를 거친다).
 - 등록은 upload.create_upload → commit_upload를 그대로 쓴다(화면으로 올린 것과 같은 규칙·근거).
@@ -204,6 +207,8 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         "other": {},
         "warnings": 0,
         "already": 0,
+        "pending": 0,
+        "pending_upload_id": "",
     }
     st = drive.status()
     if not st["ok"]:
@@ -229,15 +234,19 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
     todo = [f for f in found["files"] if seen.get(f["id"]) != f["ver"]]
     files: list[tuple[str, bytes]] = []
     models: dict[str, str] = {}
+    origin: dict[str, str] = {}  # 등록 후보 파일 이름 → 드라이브 파일 id
     try:
         for f in todo:
-            data = drive.download(f["id"], h)
+            data = drive.download(
+                f["id"], h
+            )  # 받기만(읽기 전용). 드라이브 파일을 고치거나 지우지 않는다
             for i, part in enumerate(split_json(data)):
                 # 모델 폴더마다 같은 파일 이름(수입신고서.json)이라 모델·순번을 붙여 구분
                 suffix = f" {i + 1}" if i else ""
                 name = f"{f['model']} {Path(f['name']).stem}{suffix}.json"
                 files.append((name, _clean(part)))
                 models[name] = f["model"]
+                origin[name] = f["id"]
     except httpx.HTTPError as e:
         res["reason"] = f"드라이브 파일을 받지 못함: {type(e).__name__}"
         return res
@@ -249,12 +258,17 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         shipper_id, files, known, code_map=law_codes.material_code_map(), models=models
     )
     res["warnings"] = sum(len(c["warnings"]) for c in up["candidates"])
-    out = upload.commit_upload(up["upload_id"], [])
+    # 기존 등록과 겹치고 값이 다른 서류는 바로 덮어쓰지 않고 검수 대기로(HS 요청 12/01)
+    out = upload.commit_upload(up["upload_id"], [], hold_diffs=True)
     res.update(
         products=out["products"],
         records=out["records"],
         skipped=out["skipped"],
         already=out.get("already", 0),
+        pending=out["pending"],
+        pending_upload_id=out["pending_upload_id"],
     )
-    _save_seen({**_load_seen(), **{f["id"]: f["ver"] for f in todo}})
+    # 검수 대기 서류는 '가져옴'으로 적지 않는다 → 승인 전에는 다음 동기화 때 다시 검수 대기로 올라온다
+    held = {origin[n] for n in out["pending_files"] if n in origin}
+    _save_seen({**_load_seen(), **{f["id"]: f["ver"] for f in todo if f["id"] not in held}})
     return res

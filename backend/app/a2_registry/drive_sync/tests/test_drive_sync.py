@@ -142,8 +142,38 @@ def test_changed_file_is_read_again_and_manual_duplicate_skipped(db, monkeypatch
     out = commit_upload(up["upload_id"], [])
     assert out["already"] == 1 and out["products"] == 0
 
-    # 드라이브에서 파일이 바뀌면(버전 다름) 다시 읽는다
+    # 드라이브에서 파일이 바뀌면(버전 다름) 다시 읽는다 — 기존 등록과 겹치고 값이 다르면 바로 덮지 않고 검수 대기
     tree["m1"][0] = {**tree["m1"][0], "md5Checksum": "new"}
     files["f1"]["data"]["maker_address"] = "NO. 2 ROAD"
     again = service.sync_shipper("A", set())
-    assert again["new"] == 1 and again["products"] == 1
+    assert again["new"] == 1 and again["products"] == 0 and again["pending"] == 1
+    from app.a2_registry.products.service import get_product
+    from app.a2_registry.upload.service import get_upload
+
+    assert get_product("A", "RC-100", DECL["data"]["receipt_no"])["maker_address"] != "NO. 2 ROAD"
+    pend = get_upload(again["pending_upload_id"])["candidates"][0]
+    assert [(x["field"], x["change"]) for x in pend["diff"] if x["target"] == "product"] == [
+        ("maker_address", "changed")
+    ]
+    # 승인 전에는 '가져옴'으로 적지 않아 다음 동기화 때 다시 검수 대기로 올라온다
+    assert service.sync_shipper("A", set())["pending"] == 1
+    # 승인한 칸만 반영
+    commit_upload(
+        again["pending_upload_id"],
+        [{"cand_id": pend["cand_id"], "accept": ["product.maker_address"]}],
+    )
+    assert get_product("A", "RC-100", DECL["data"]["receipt_no"])["maker_address"] == "NO. 2 ROAD"
+
+
+def test_collect_missing_folders_creates_nothing():
+    """화주 폴더·모델 서류 폴더가 없으면 이유만 돌려준다. collect는 목록 함수만 받아 쓰기를 할 수 없다."""
+    calls: list[str] = []
+
+    def list_fn(fid: str) -> list[dict]:
+        calls.append(fid)
+        return {"root": [{"id": "s", "name": "A기업", "mimeType": DIR}], "s": []}.get(fid, [])
+
+    out = service.collect("root", "A", list_fn)
+    assert not out["ok"] and "폴더 없음" in out["reason"] and out["files"] == []
+    out = service.collect("empty-root", "A", list_fn)
+    assert not out["ok"] and "화주 폴더 없음" in out["reason"]
