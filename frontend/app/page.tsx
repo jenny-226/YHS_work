@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import { HomeExpiryPanel } from "@/components/registry/HomeExpiryPanel";
 import { Badge } from "@/components/ui/Badge";
 import { Card, PageHeader, StatCard, StatGrid } from "@/components/ui/Card";
 import { EmptyState, ErrorLine } from "@/components/ui/StateBox";
@@ -125,6 +126,8 @@ export default function HomePage() {
             <StatCard label={DASH.stats.recordsSoon} value={recordSoon} hint={DASH.hints.soon} tone={recordSoon ? "warn" : "ok"} href="/registry/alerts/" />
             <StatCard label={DASH.stats.factorySoon} value={factorySoon} hint={DASH.hints.soon} tone={factorySoon ? "warn" : "ok"} href="/registry/factories/" />
           </StatGrid>
+          {/* 해외제조업소·정밀검사 마감 패널: 2번 탭 항목 연동, 1개월 이하·3개월 전 조회 (YHS 부품, HS 요청 12/02) */}
+          <HomeExpiryPanel shipperId={shipperId} shipperName={shipperName} />
 
           <h3 style={groupTitle}>{DASH.sections.list}</h3>
           <StatGrid>
