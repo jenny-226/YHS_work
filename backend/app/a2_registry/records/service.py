@@ -7,7 +7,7 @@
 
 공개 함수(다른 영역은 이것만): parse_record_cell, format_record_cell, expires_on, is_expired,
 record_status, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy,
-from_drive, product_from_drive (탭 2 화면은 드라이브 자료만 보인다)
+missing_fields, from_drive, product_from_drive (탭 2 화면은 드라이브 자료만 보인다)
 """
 
 import re
@@ -150,6 +150,18 @@ def record_is_dummy(rec: Record) -> bool:
     )
 
 
+def missing_fields(rec: Record) -> list[str]:
+    """실적의 빈 필수 칸(화면 '보완 필요', HS 요청 12/01). 순수 함수."""
+    out = []
+    if not rec.factory_code:
+        out.append("해외제조업소 코드")
+    if not rec.materials:
+        out.append("재질")
+    if not rec.approved_on:
+        out.append("승인일")
+    return out
+
+
 def valid_records(shipper_id: str, today: date | None = None) -> list[Record]:
     """실적 고르기 후보(A3-2): 만료 제외 전부(만료 판정은 고르는 쪽이 신고일 기준으로 다시 한다)."""
     return [r for r in list_records(shipper_id, today=today)]
@@ -170,6 +182,20 @@ def update_record(record_no: str, changes: dict) -> Record:
     bad = set(changes) - EDITABLE
     if bad:
         raise AppError("invalid_input", f"고칠 수 없는 칸: {', '.join(sorted(bad))}")
+    changes = dict(changes)
+    for key in ("applied_on", "approved_on"):  # 표에서 직접 고친 날짜: 형식 확인 후 YYYY-MM-DD로
+        if key in changes:
+            text = str(changes[key] or "").strip()
+            d = to_date(text)
+            if text and not d:
+                raise AppError("invalid_input", f"날짜 형식이 아닙니다: {text} (YYYY-MM-DD)")
+            changes[key] = d.isoformat() if d else None
+    if "factory_code" in changes:
+        changes["factory_code"] = str(changes["factory_code"] or "").strip().upper()
+    if "materials" in changes:
+        changes["materials"] = sorted(
+            {str(m).strip() for m in changes["materials"] or [] if str(m).strip()}
+        )
     rec = rec.model_copy(update=changes)
     rec = refresh(rec)
     store.save_record(rec, sid)

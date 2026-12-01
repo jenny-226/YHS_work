@@ -1,6 +1,10 @@
 "use client";
 // 수입신고서·성적서 올리기 → 등록 후보 → 등록 (DESIGN 6장, 시나리오 b). 담당: YHS
-import { useRef, useState } from "react";
+// 기존 DB와 겹치는 서류는 바로 덮어쓰지 않고 Diff(바뀐 값·새로 채운 값)를 보여 체크한 칸만 반영한다(HS 요청 12/01).
+import { Fragment, useRef, useState } from "react";
+
+import { DiffList, allKeys } from "@/components/registry/DiffReview";
+import { Badge } from "@/components/ui/Badge";
 
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -10,7 +14,7 @@ import { fmtDate } from "@/lib/format";
 import { commitRegistry, uploadRegistry } from "@/lib/api/registry";
 import { T } from "@/lib/text/common";
 import { REGISTRY } from "@/lib/text/registry";
-import type { Candidate, CandidateState, UploadCandidates } from "@/lib/types/registry";
+import type { Candidate, CandidateEdit, CandidateState, UploadCandidates } from "@/lib/types/registry";
 
 const R = REGISTRY.candidates;
 
@@ -22,7 +26,7 @@ function mark(state: CandidateState | undefined, prev?: string) {
   return { style: {}, text: "✓", title: "" };
 }
 
-type Edit = Partial<Candidate> & { cand_id: string; skip?: boolean };
+type Edit = CandidateEdit;
 
 export function RecordUpload({
   shipperId,
@@ -40,6 +44,7 @@ export function RecordUpload({
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState("");
+  const [accept, setAccept] = useState<Record<string, string[]>>({});
   const input = useRef<HTMLInputElement>(null);
 
   const pick = async (files: FileList | null) => {
@@ -47,8 +52,10 @@ export function RecordUpload({
     setBusy(true);
     setError(null);
     try {
-      setData(await uploadRegistry(shipperId, Array.from(files)));
+      const got = await uploadRegistry(shipperId, Array.from(files));
+      setData(got);
       setEdits({});
+      setAccept(Object.fromEntries(got.candidates.map((c) => [c.cand_id, allKeys(c)])));
     } catch (e) {
       setError(e);
     } finally {
@@ -72,8 +79,15 @@ export function RecordUpload({
     setBusy(true);
     setError(null);
     try {
-      const out = await commitRegistry(data.upload_id, Object.values(edits));
-      setDone(R.done(out.products, out.records.length, out.rejudged, out.already));
+      // 겹치는 후보는 체크한 칸(accept)만 반영. 뺀 후보는 skip만 보낸다
+      const list: CandidateEdit[] = data.candidates.map((c) => {
+        const e = edits[c.cand_id] ?? { cand_id: c.cand_id };
+        if (e.skip || !c.diff.length) return e;
+        return { ...e, cand_id: c.cand_id, accept: accept[c.cand_id] ?? allKeys(c) };
+      });
+      const out = await commitRegistry(data.upload_id, list);
+      const skipped = out.drive_skipped?.length ? ` · ${out.drive_skipped.length}건은 드라이브 폴더가 없어 사본을 올리지 않음` : "";
+      setDone(R.done(out.products, out.records.length, out.rejudged, out.already) + skipped);
       onDone();
     } catch (e) {
       setError(e);
@@ -136,10 +150,13 @@ export function RecordUpload({
                 {data.candidates.map((c) => {
                   const skip = edits[c.cand_id]?.skip;
                   return (
-                    <tr key={c.cand_id} style={{ opacity: skip ? 0.4 : 1 }}>
+                    <Fragment key={c.cand_id}>
+                    <tr style={{ opacity: skip ? 0.4 : 1 }}>
                       <td style={{ fontSize: font.sm }}>
                         {c.kind}
                         <div style={{ color: colors.muted }}>{c.filename}</div>
+                        {c.existing.length > 0 && <Badge tone={c.diff.length ? "edited" : "neutral"}>{c.diff.length ? REGISTRY.diff.existing(c.diff.length) : REGISTRY.diff.same}</Badge>}
+                        {c.missing.length > 0 && <div><Badge tone="needInput">{REGISTRY.diff.missing(c.missing)}</Badge></div>}
                         {c.warnings.map((w) => (
                           <div key={w} style={{ color: colors.needCheck }}>
                             ? {w}
@@ -168,6 +185,19 @@ export function RecordUpload({
                         </Button>
                       </td>
                     </tr>
+                    {c.diff.length > 0 && !skip && (
+                      <tr>
+                        <td colSpan={8} style={{ background: colors.bgSubtle }}>
+                          <DiffList
+                            cand={c}
+                            accepted={accept[c.cand_id] ?? []}
+                            disabled={Boolean(done)}
+                            onChange={(keys) => setAccept({ ...accept, [c.cand_id]: keys })}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
               </tbody>

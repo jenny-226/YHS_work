@@ -6,6 +6,7 @@ import { DriveSync } from "@/components/registry/DriveSync";
 import { ImportDeclTable } from "@/components/registry/ImportDeclTable";
 import { RecordTable } from "@/components/registry/RecordTable";
 import { RecordUpload } from "@/components/registry/RecordUpload";
+import { SheetImport } from "@/components/registry/SheetImport";
 import { Button } from "@/components/ui/Button";
 import { Card, PageHeader, StatCard, StatGrid } from "@/components/ui/Card";
 import { EmptyState, ErrorLine, Skeleton } from "@/components/ui/StateBox";
@@ -83,6 +84,7 @@ export default function RegistryPage() {
       </StatGrid>
       <Card>
       <DriveSync shipperIds={shipperId ? [shipperId] : []} onDone={changed} />
+      <SheetImport shipperId={shipperId} shipperName={name} onDone={changed} />
       <div style={{ display: "flex", gap: space.sm, alignItems: "center", flexWrap: "wrap", marginBottom: space.sm }}>
         <select
           value={shipperId}
@@ -127,7 +129,7 @@ export default function RegistryPage() {
 
       <Card title={REGISTRY.decls.title}>
         <div style={{ fontSize: font.sm, color: colors.muted, marginBottom: space.sm }}>{REGISTRY.decls.sub}</div>
-        <ImportDeclTable shipperId={shipperId} model={model} reloadKey={declKey} />
+        <ImportDeclTable shipperId={shipperId} model={model} reloadKey={declKey} onChanged={load} />
       </Card>
 
       {upload && <RecordUpload shipperId={shipperId} shipperName={name} onClose={() => setUpload(false)} onDone={changed} />}

@@ -2,7 +2,7 @@
 import { api, qs } from "@/lib/api/client";
 import type {
   AlertsOut,
-  Candidate,
+  CandidateEdit,
   CommitOut,
   DriveSyncOut,
   FactoryCode,
@@ -12,6 +12,7 @@ import type {
   MailPreview,
   PreciseRecord,
   SendOut,
+  SheetImportOut,
   UploadCandidates,
 } from "@/lib/types/registry";
 
@@ -36,7 +37,10 @@ export function uploadRegistry(shipperId: string, files: File[]): Promise<Upload
   return api<UploadCandidates>("/registry/upload", { method: "POST", body: form });
 }
 
-export const commitRegistry = (uploadId: string, edits: (Partial<Candidate> & { cand_id: string; skip?: boolean })[]) =>
+// 등록 대기 묶음 다시 보기(드라이브·시트 이관의 검수 대기). Diff는 지금 DB 기준
+export const getUpload = (uploadId: string) => api<UploadCandidates>(`/registry/upload/${encodeURIComponent(uploadId)}`);
+
+export const commitRegistry = (uploadId: string, edits: CandidateEdit[]) =>
   api<CommitOut>(`/registry/upload/${encodeURIComponent(uploadId)}/commit`, {
     method: "POST",
     body: JSON.stringify({ edits }),
@@ -77,3 +81,17 @@ export const refreshLaw = () =>
 
 export const getProducts = (shipperId: string, model?: string) =>
   api<ImportDeclItem[]>(`/registry/products${qs({ shipper_id: shipperId, model })}`);
+
+// 표에서 칸 직접 수정(코드·날짜·재질·색상). 모델·접수번호는 제품 id라 못 고친다
+export const patchProduct = (
+  key: { shipperId: string; model: string; receiptNo: string },
+  changes: Partial<Pick<ImportDeclItem, "materials" | "colors" | "maker_code" | "maker_name" | "receipt_date" | "accepted_date">>,
+) =>
+  api<ImportDeclItem>(
+    `/registry/products${qs({ shipper_id: key.shipperId, model: key.model, receipt_no: key.receiptNo })}`,
+    { method: "PATCH", body: JSON.stringify({ changes }) },
+  );
+
+// 기존 검역이력 시트(Supabase, 읽기만) 이관
+export const importSheet = (shipperId: string) =>
+  api<SheetImportOut>(`/registry/sheet/import${qs({ shipper_id: shipperId })}`, { method: "POST" });

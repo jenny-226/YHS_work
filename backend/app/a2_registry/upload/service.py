@@ -9,6 +9,9 @@
   실적 재질 = 그 실적으로 승인된 재질만(RULES 11-8).
 - 중복 등록 막기: 등록한 서류의 내용 해시(sha256)를 DATA_DIR/registry/registered.json에 남긴다.
   수동 올리기와 드라이브 동기화(drive_sync)가 같은 내용이면 두 번째는 등록하지 않고 "이미 등록됨"으로 센다.
+- 겹치는 서류(HS 요청 12/01): 같은 제품(화주·모델·접수번호)·같은 실적번호가 이미 있으면 바로 덮어쓰지 않는다.
+  후보에 Diff(바뀐 값·새로 채운 값, upload/diff.py)를 붙이고, 담당자가 승인한 칸(edits[].accept)만 반영한다.
+  드라이브 동기화·시트 이관(hold_diffs=True)은 Diff가 있는 후보를 등록하지 않고 검수 대기(pending upload)로 돌린다.
 """
 
 import hashlib
@@ -17,15 +20,22 @@ import re
 import uuid
 from pathlib import Path
 
-from app.a2_registry.products.service import latest_for_model, products_for, save_product
+from app.a2_registry.products.service import (
+    color_required,
+    get_product,
+    latest_for_model,
+    save_product,
+)
+from app.a2_registry.products.service import missing_fields as product_missing
 from app.a2_registry.records import service as records
+from app.a2_registry.upload import diff as d
 from app.a2_registry.upload.models import Candidate, ImportDecl, TestReport
 from app.a3_judge.history_lookup.model_key import model_from_name, product_base
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.llm import call_structured
 from app.core.schema.fields import Evidence
-from app.core.schema.record import Record, SamplePart
+from app.core.schema.record import Record
 from app.core.storage import work_db_more as store
 
 PROMPT_DECL = "a2_registry/read_import_decl"
@@ -155,6 +165,18 @@ def _norm_mat(
     return [names[i] for i in order], [codes[i] for i in order], warns
 
 
+def normalize_materials(
+    materials: list, known: set[str], code_map: dict[str, str] | None = None
+) -> tuple[list[str], list[str], list[str]]:
+    """재질 이름 정리(가나다 순, 코드 채우기·확인). 시트 이관(sheet_import)도 같은 규칙을 쓴다."""
+    return _norm_mat(materials, known, code_map)
+
+
+def missing_fields(c: Candidate, need_color: bool) -> list[str]:
+    """후보의 빈 필수 칸(보완 필요). 제품 저장 형태로 바꿔 products 규칙으로 센다."""
+    return product_missing(d.product_data(c), need_color)
+
+
 def _date(value: str | None) -> str:
     d = records.to_date(value)
     return d.isoformat() if d else ""
@@ -240,6 +262,27 @@ def save_original(shipper_id: str, data: bytes, filename: str) -> tuple[str, Pat
     return doc_id, path
 
 
+def annotate(shipper_id: str, c: Candidate, need_color: bool | None = None) -> Candidate:
+    """겹치는 기존 등록(existing)·Diff·빈 필수 칸(missing)을 붙인다. DB는 읽기만."""
+    c.existing, c.diff = [], []
+    if c.kind in ("수입신고서", "검역이력") and (c.model or c.receipt_no):
+        old = get_product(shipper_id, c.model, c.receipt_no)
+        if old is not None:
+            c.existing.append("product")
+            prop = d.propose_product(old, d.product_data(c), fill_only=c.kind == "검역이력")
+            c.diff += d.diff(old, prop, "product")
+    if c.receipt_no and (c.kind != "수입신고서" or c.inspection_type == "정밀"):
+        got = store.get_record(c.receipt_no)
+        if got:
+            c.existing.append("record")
+            old_rec = got[0].model_dump(mode="json")
+            c.diff += d.diff(old_rec, d.propose_record(old_rec, c), "record")
+    if c.kind != "시험성적서":
+        nc = color_required(shipper_id) if need_color is None else need_color
+        c.missing = missing_fields(c, nc)
+    return c
+
+
 def create_upload(
     shipper_id: str,
     files: list[tuple[str, bytes]],
@@ -251,6 +294,7 @@ def create_upload(
     """models: 파일 이름 → 모델(드라이브 모델 폴더 이름). 판독 값에 모델이 없을 때만 쓴다."""
     cands: list[Candidate] = []
     done = registered_hashes()
+    need_color = color_required(shipper_id)
     for filename, data in files:
         sha = content_hash(data)
         doc_id, path = save_original(shipper_id, data, filename)
@@ -264,7 +308,12 @@ def create_upload(
         c.origin = "drive" if origin == records.DRIVE_ORIGIN else "manual"
         if sha in done and c.origin != "drive":
             c.warnings.append(W_ALREADY)
-        cands.append(c)
+        cands.append(annotate(shipper_id, c, need_color))
+    return save_candidates(shipper_id, cands)
+
+
+def save_candidates(shipper_id: str, cands: list[Candidate]) -> dict:
+    """후보 묶음을 등록 대기(uploads 표, 로컬 SQLite)로 저장."""
     upload_id = uuid.uuid4().hex[:12]
     body = {
         "upload_id": upload_id,
@@ -275,107 +324,144 @@ def create_upload(
     return body
 
 
-def _merge_record(rec: Record | None, c: Candidate) -> Record:
-    rec = rec or Record(record_no=c.receipt_no)
-    ev = Evidence(
-        source="IMPORT_DECL" if c.kind == "수입신고서" else "TEST_REPORT",
-        ref=c.doc_id or c.receipt_no,
-        note=(f"{records.DRIVE_NOTE} " if c.origin == "drive" else "") + f"{c.kind} {c.filename}",
-    )
-    rec.factory_code = rec.factory_code or c.maker_code
-    rec.factory_name = rec.factory_name or c.maker_name
-    rec.factory_address = rec.factory_address or c.maker_address
-    if c.kind == "시험성적서":
-        rec.sample_parts = [
-            SamplePart(material=s.material, part=s.part, color=s.color) for s in c.sample_parts
-        ]
-        rec.materials = rec.materials or c.materials
-        rec.approved_on = c.approved_on or rec.approved_on
-        rec.applied_on = c.applied_on or rec.applied_on
-    else:
-        rec.materials = sorted(set(rec.materials) | set(c.materials))
-        rec.approved_on = rec.approved_on or c.approved_on or None
-        rec.applied_on = rec.applied_on or c.applied_on or None
+def get_upload(upload_id: str) -> dict:
+    """등록 대기 묶음 다시 보기(검수 창). Diff는 지금 DB 기준으로 다시 계산한다."""
+    body = store.get_upload(upload_id)
+    if not body:
+        raise AppError("not_found", "등록 후보가 없습니다. 다시 올려 주세요.", 404)
+    sid = body["shipper_id"]
+    need_color = color_required(sid)
+    body["candidates"] = [
+        annotate(sid, Candidate.model_validate(c), need_color).model_dump()
+        for c in body["candidates"]
+    ]
+    return body
+
+
+# 후보 칸 → 반영 대상 칸(담당자가 후보 칸을 직접 고치면 그 칸은 승인한 것으로 본다)
+EDIT_TARGETS: dict[str, tuple[str, ...]] = {
+    "product_ko": ("product.product_ko",),
+    "product_en": ("product.product_en",),
+    "materials": ("product.materials", "record.materials"),
+    "material_codes": ("product.material_codes",),
+    "colors": ("product.colors",),
+    "maker_code": ("product.maker_code", "record.factory_code"),
+    "maker_name": ("product.maker_name", "record.factory_name"),
+    "maker_address": ("product.maker_address", "record.factory_address"),
+    "applied_on": ("product.receipt_date", "record.applied_on"),
+    "approved_on": ("product.accepted_date", "record.approved_on"),
+    "inspection_type": ("product.inspection_type",),
+    "sample_parts": ("record.sample_parts",),
+}
+EVIDENCE_SOURCE = {"수입신고서": "IMPORT_DECL", "시험성적서": "TEST_REPORT", "검역이력": "HISTORY"}
+MEMO_FROM_SHEET = "검역이력 시트에서 옮김 - 시험성적서로 실적 재질 확인 필요"
+
+
+def _accepted(edit: dict) -> set[str] | None:
+    """승인한 칸. edits[].accept가 있으면 그것 + 담당자가 고친 칸, 없으면 None(모든 Diff 칸)."""
+    if "accept" not in edit:
+        return None
+    out = set(edit.get("accept") or [])
+    for k in edit:
+        out |= set(EDIT_TARGETS.get(k, ()))
+    return out
+
+
+def _save_record(shipper_id: str, c: Candidate, accepted: set[str] | None) -> Record:
+    got = store.get_record(c.receipt_no)
+    old = got[0].model_dump(mode="json") if got else None
+    data = d.apply(old, d.propose_record(old, c), "record", accepted)
+    rec = Record.model_validate(data)
     if c.model and c.model not in rec.products:
         rec.products.append(c.model)
     base = product_base(c.product_ko)
     if base and base not in rec.product_names:
         rec.product_names.append(base)
+    ev = Evidence(
+        source=EVIDENCE_SOURCE[c.kind],  # type: ignore[arg-type]
+        ref=c.doc_id or c.receipt_no,
+        note=(f"{records.DRIVE_NOTE} " if c.origin == "drive" else "") + f"{c.kind} {c.filename}",
+    )
     if all(e.ref != ev.ref for e in rec.evidence):
         rec.evidence.append(ev)
     if not rec.approved_on:
         rec.memo = "승인일 확인 필요(유니패스 검사검역내역 조회)"
-    return rec
+    elif old is None and c.kind == "검역이력":
+        rec.memo = MEMO_FROM_SHEET
+    return records.save(rec, shipper_id)
 
 
-def commit_upload(upload_id: str, edits: list[dict]) -> dict:
-    """담당자가 확인·수정한 후보를 저장. edits = 고친 후보(cand_id 기준, 빠지면 원래 값)."""
+def commit_upload(upload_id: str, edits: list[dict], hold_diffs: bool = False) -> dict:
+    """담당자가 확인·수정한 후보를 저장. edits = 고친 후보(cand_id 기준, 빠지면 원래 값).
+
+    겹치는 후보: edits[].accept(["product.materials", "record.approved_on", …])에 든 칸만 반영한다.
+    hold_diffs=True(드라이브 동기화·시트 이관)면 Diff가 있고 승인 목록이 없는 후보는 저장하지 않고
+    새 등록 대기 묶음(pending_upload_id)으로 돌려 검수 창에서 승인받는다.
+    """
     body = store.get_upload(upload_id)
     if not body:
         raise AppError("not_found", "등록 후보가 없습니다. 다시 올려 주세요.", 404)
     shipper_id = body["shipper_id"]
     by_id = {e.get("cand_id"): e for e in edits}
     saved_products, saved_records, skipped, already = 0, [], [], 0
+    pending: list[Candidate] = []
     done = registered_hashes()
     new_hashes: dict[str, str] = {}
     for raw in body["candidates"]:
         edit = by_id.get(raw["cand_id"], {})
-        c = Candidate.model_validate({**raw, **edit})
+        fields = {k: v for k, v in edit.items() if k not in ("accept", "skip")}
+        c = Candidate.model_validate({**raw, **fields})
         if edit.get("skip"):
             continue
         # 같은 내용이 이미 등록됨(드라이브 동기화·이전 올리기). 담당자가 칸을 고쳤으면 고친 값으로 등록한다
-        changed = any(k not in ("cand_id",) for k in edit)
+        changed = any(k != "cand_id" for k in fields) or "accept" in edit
         # 드라이브 자료는 늘 등록한다(같은 서류를 화면으로 먼저 올렸어도 드라이브 자료로 표시되게)
         dup = c.sha256 and (c.sha256 in done or c.sha256 in new_hashes)
         if dup and not changed and c.origin != "drive":
             already += 1
             continue
-        if not c.receipt_no:
+        if not c.receipt_no and c.kind != "검역이력":
             skipped.append(f"{c.filename}: 접수번호 없음")
             continue
-        if c.kind == "수입신고서":
-            save_product(
-                shipper_id,
-                {
-                    "model": c.model,
-                    "product_ko": c.product_ko,
-                    "product_en": c.product_en,
-                    "materials": c.materials,
-                    "material_codes": c.material_codes,
-                    "maker_code": c.maker_code,
-                    "maker_name": c.maker_name,
-                    "maker_address": c.maker_address,
-                    "receipt_no": c.receipt_no,
-                    "receipt_date": c.applied_on,
-                    "accepted_date": c.approved_on,
-                    "inspection_type": c.inspection_type,
-                    "source": c.doc_id,
-                    # 드라이브에서 온 제품을 화면으로 다시 올려도 드라이브 자료 표시는 유지
-                    "origin": "drive"
-                    if c.origin == "drive"
-                    or any(
-                        records.product_from_drive(p) and p.get("receipt_no") == c.receipt_no
-                        for p in products_for(shipper_id, c.model)
-                    )
-                    else "manual",
-                },
+        if not c.model and c.kind == "검역이력":
+            skipped.append(f"{c.filename}: 모델 없음")
+            continue
+        if hold_diffs and raw.get("diff") and "accept" not in edit:
+            pending.append(c)
+            continue
+        accepted = _accepted(edit)
+        if c.kind in ("수입신고서", "검역이력"):
+            old = get_product(shipper_id, c.model, c.receipt_no)
+            prop = d.propose_product(old, d.product_data(c), fill_only=c.kind == "검역이력")
+            data = d.apply(old, prop, "product", accepted)
+            # 구글 드라이브 자료 표시: 드라이브에서 왔거나, 이미 드라이브 자료인 제품이면 유지(탭 2는 이것만 보인다)
+            data["origin"] = (
+                records.DRIVE_ORIGIN
+                if c.origin == "drive" or (old and records.product_from_drive(old))
+                else data.get("origin") or "manual"
             )
+            save_product(shipper_id, data)
             saved_products += 1
-            if c.inspection_type != "정밀":
+            no_record = (c.kind == "수입신고서" and c.inspection_type != "정밀") or not c.receipt_no
+            if no_record:
                 if c.sha256:
                     new_hashes[c.sha256] = c.receipt_no
                 continue
-        got = store.get_record(c.receipt_no)
-        rec = _merge_record(got[0] if got else None, c)
-        records.save(rec, shipper_id)
+        rec = _save_record(shipper_id, c, accepted)
         saved_records.append(rec.record_no)
         if c.sha256:
             new_hashes[c.sha256] = c.receipt_no
     _remember(new_hashes)
-    return {
+    out = {
         "shipper_id": shipper_id,
         "products": saved_products,
         "records": saved_records,
         "skipped": skipped,
         "already": already,
+        "pending": len(pending),
+        "pending_upload_id": "",
+        "pending_files": [c.filename for c in pending],
     }
+    if pending:
+        out["pending_upload_id"] = save_candidates(shipper_id, pending)["upload_id"]
+    return out
