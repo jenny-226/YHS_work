@@ -1,7 +1,7 @@
 "use client";
 // 해외제조업소 · 정밀검사 업데이트 보드 (탭 2 › 만료 알림 메뉴, HS 요청 12/01). 담당: YHS
 // - 하위 탭 2개: 해외제조업소 코드(등록일 + 2년) / 정밀검사 실적(승인일 + 5년). 만료일 계산은 백엔드, 이 부품은 구간 나누기와 그리기만.
-// - 구간(달력): 1개월 이하 · 3개월 전(1~3개월) · 3개월 넘음. 구간 머리에 영업일 기준 범위, 항목마다 남은 영업일.
+// - 구간(달력) 3개를 나란히: 1개월 이하 · 3개월 전(1~3개월) · 나머지 유효(3개월 넘음). 구간 머리에 영업일 기준 범위, 항목마다 남은 영업일.
 // - 마감 안 된 항목은 모두 보이고 [항목 선택] 드롭다운으로 하나를 조회, 마감된 항목은 [마감된 항목] 드롭다운에서만 조회.
 // - 자료는 드라이브 공유본에서 등록한 실적·수입신고서만(백엔드가 더미를 뺀다. 화면에서도 한 번 더 거른다).
 // - 항목 계산·카드는 expiryItems.tsx(홈 패널과 공용).
@@ -185,8 +185,19 @@ export function ExpiryBoard({
             />
           )}
 
-          {/* 구간 */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: space.md }}>
+          {/* 구간 3개: 1개월 이하 → 3개월 전(1~3개월) → 나머지 유효(3개월 넘음) (HS 요청 12/02) */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: space.md, alignItems: "start" }}>
+            <BucketBox
+              tone="danger"
+              title={B.buckets.m1(inBucket("m1").length)}
+              range={B.bizRange(0, nearBiz, fmtDay(today), fmtDay(near))}
+              counts={counts(inBucket("m1"))}
+              items={inBucket("m1")}
+              empty={B.emptyM1}
+              shipperName={shipperName}
+              picked={picked}
+              onPick={select}
+            />
             <BucketBox
               tone="warn"
               title={B.buckets.m3(inBucket("m3").length)}
@@ -199,19 +210,6 @@ export function ExpiryBoard({
               onPick={select}
             />
             <BucketBox
-              tone="danger"
-              title={B.buckets.m1(inBucket("m1").length)}
-              range={B.bizRange(0, nearBiz, fmtDay(today), fmtDay(near))}
-              counts={counts(inBucket("m1"))}
-              items={inBucket("m1")}
-              empty={B.emptyM1}
-              shipperName={shipperName}
-              picked={picked}
-              onPick={select}
-            />
-          </div>
-          <div style={{ marginTop: space.md }}>
-            <BucketBox
               tone="ok"
               title={B.buckets.later(inBucket("later").length)}
               range={B.bizRangeLater(farBiz, fmtDay(dayAfter(far)))}
@@ -221,7 +219,6 @@ export function ExpiryBoard({
               shipperName={shipperName}
               picked={picked}
               onPick={select}
-              grid
             />
           </div>
         </>
