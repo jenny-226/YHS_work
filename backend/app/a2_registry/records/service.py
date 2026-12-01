@@ -6,7 +6,8 @@
 연수는 설정값(RECORD_VALID_YEARS)을 쓴다. 만료 실적은 지우지 않고 status=만료로 남긴다(RULES 11-8).
 
 공개 함수(다른 영역은 이것만): parse_record_cell, format_record_cell, expires_on, is_expired,
-record_status, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy
+record_status, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy,
+from_drive, product_from_drive (탭 2 화면은 드라이브 자료만 보인다)
 """
 
 import re
@@ -124,6 +125,20 @@ def is_dummy(*texts: object) -> bool:
     """글자 중 하나라도 더미 표시가 있으면 True. 순수 함수."""
     up = " ".join(str(t) for t in texts if t).upper()
     return any(m.upper() in up for m in DUMMY_MARKS)
+
+
+# 구글 드라이브(서류 접수 공유본)에서 가져온 자료 표시. 탭 2 화면·알림은 이 자료만 보여 준다(HS 요청 12/01).
+# 실적: 근거(evidence) 메모가 이 글자로 시작 / 제품(수입신고서): data["origin"] == "drive"
+DRIVE_NOTE = "구글 드라이브"
+DRIVE_ORIGIN = "drive"
+
+
+def from_drive(rec: Record) -> bool:
+    return any(e.note.startswith(DRIVE_NOTE) for e in rec.evidence)
+
+
+def product_from_drive(p: dict) -> bool:
+    return p.get("origin") == DRIVE_ORIGIN
 
 
 def record_is_dummy(rec: Record) -> bool:

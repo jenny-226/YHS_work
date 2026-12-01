@@ -3,7 +3,7 @@
 POST /registry/drive/sync?shipper_id=&force=   서류 접수 폴더의 모델 폴더 JSON(수입신고서·시험성적서·정밀실적) 등록
 GET  /registry/law/status                      법령자료 재질 코드표 상태(개수·문서 이름)
 POST /registry/law/refresh                     법령자료 폴더에서 재질 코드표 다시 읽기
-GET  /registry/products?shipper_id=&model=     등록된 수입신고서 항목(제품별 재질·코드·제조업소), 더미 제외
+GET  /registry/products?shipper_id=&model=     구글 드라이브에서 가져온 수입신고서 항목(제품별 재질·코드·제조업소)
 """
 
 from fastapi import APIRouter
@@ -12,7 +12,7 @@ from app.a1_history.rows import service as rows_service
 from app.a2_registry.drive_sync import service
 from app.a2_registry.law_codes import service as law_codes
 from app.a2_registry.products.service import products_for
-from app.a2_registry.records.service import is_dummy
+from app.a2_registry.records.service import is_dummy, product_from_drive
 from app.a3_judge.material.codes import load_known_names
 
 router = APIRouter()
@@ -44,6 +44,8 @@ def list_products(shipper_id: str, model: str = "") -> list[dict]:
     codes = law_codes.material_code_map()
     out = []
     for p in products_for(shipper_id, model or None):
+        if not product_from_drive(p):
+            continue  # 구글 드라이브에서 가져온 수입신고서만
         if is_dummy(p.get("maker_name"), p.get("maker_address"), p.get("product_en")):
             continue
         mats = p.get("materials") or []

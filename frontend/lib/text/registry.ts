@@ -1,9 +1,11 @@
 // 탭 2. 서류 등록·만료 알림 문구 (DESIGN 6장). 담당: YHS
+type FactoryRefreshResult = { codes: number; found: number; missing: number; sent: number; pending: number; reason: string };
+
 export const REGISTRY = {
   title: "실적 현황",
-  sub: "수입신고서·검사성적서로 등록한 정밀검사 실적입니다. 만료된 실적은 취소선으로 남깁니다.",
+  sub: "구글 드라이브 공유본(서류 접수 › 현품사진 및 한글표시 사항)의 수입신고서·시험성적서에서 가져온 정밀검사 실적만 보입니다. 만료된 실적은 취소선으로 남깁니다.",
   stats: { all: "전체 실적", valid: "유효", soon: "만료 임박", expired: "만료" },
-  factoriesSub: "해외제조업소 코드별 등록(갱신)일과 만료일(등록일 + 2년)입니다.",
+  factoriesSub: "해외제조업소 코드별 등록일·만료일과 만료 3개월·1개월 전 알림입니다.",
   alertsTitle: "만료 알림",
   alertsSub: "실적·해외제조업소 코드가 3개월·1개월 안에 만료되면 알림 메일을 보냅니다. 같은 대상·같은 단계는 한 번만 보냅니다.",
   filters: { maker: "제조사", model: "모델", status: "상태", all: "전체" },
@@ -19,7 +21,7 @@ export const REGISTRY = {
     uses: "서류검사 내역",
     status: "상태",
   },
-  empty: "등록된 실적이 없습니다",
+  empty: "구글 드라이브에서 가져온 실적이 없습니다",
   expiredMark: "만료",
   approvalLookup: "승인일 조회",
   approvalHint: "유니패스 검사검역내역으로 승인일(결정일)을 찾습니다(live 모드)",
@@ -43,16 +45,40 @@ export const REGISTRY = {
   },
   factories: {
     title: "해외제조업소 코드",
-    note: "만료일 = 등록(갱신)일 + 2년(설정값). 등록일을 모르면 '확인 필요'로 둡니다. 근거 법령 최신본 확인 필요.",
-    cols: { code: "코드", name: "업소명", registered: "등록(갱신)일", expires: "만료일", status: "상태", source: "출처" },
-    edit: "등록일 입력",
+    note:
+      "구글 드라이브에서 가져온 수입신고서의 해외제조업소 코드로 식약처 등록 정보를 찾습니다. 만료일은 식약처 만료일 → 식약처 등록일 + 2년(추정) → 담당자 입력 순서로 정하고, 없으면 '확인 필요'로 둡니다. 수입신고서 수리일자는 쓰지 않습니다. 근거 법령 최신본 확인 필요.",
+    cols: {
+      code: "업소코드",
+      name: "공장명",
+      registered: "등록일",
+      expires: "만료일",
+      source: "출처",
+      days: "남은 날",
+      status: "상태",
+      alerts: "알림 발송(3개월·1개월)",
+      models: "사용 모델",
+    },
+    refresh: "새로고침",
+    refreshing: "식약처 조회 중…",
+    edit: "직접 입력",
     save: "저장",
     cancel: "취소",
-    clear: "모름",
+    clearAll: "입력 지우기",
+    inputRegistered: "등록일",
+    inputExpires: "만료일",
+    inputHint: "만료일을 넣으면 그 값을, 등록일만 넣으면 등록일 + 2년을 씁니다. 식약처 날짜가 있으면 식약처 값이 먼저입니다.",
     unknown: "확인 필요",
-    empty: "등록된 해외제조업소 코드가 없습니다. 수입신고서·성적서를 올리면 코드가 모입니다.",
-    soon: (n: number) => `만료 임박 D-${n}`,
-    saved: (code: string) => `${code} 등록일을 저장했습니다`,
+    estimated: "추정",
+    manual: "입력",
+    empty: "구글 드라이브에서 가져온 수입신고서에 해외제조업소 코드가 없습니다.",
+    days: (n: number | null) => (n === null ? "—" : n < 0 ? `${-n}일 지남` : `D-${n}`),
+    sent: (d?: string) => d || "—",
+    saved: (code: string) => `${code} 날짜를 저장했습니다`,
+    refreshed: (o: FactoryRefreshResult) =>
+      `${o.codes}개 코드 조회: 식약처 확인 ${o.found} · 없음 ${o.missing}` +
+      (o.sent ? ` · 알림 ${o.sent}건 보냄` : "") +
+      (o.pending ? ` · 알림 대기 ${o.pending}건(${o.reason})` : ""),
+    lookupFailed: (e: string) => `식약처 조회를 하지 못했습니다: ${e}`,
   },
   drive: {
     syncing: "드라이브 공유본(서류 접수 › 현품사진 및 한글표시 사항)에서 등록 서류를 확인하는 중…",
@@ -62,13 +88,14 @@ export const REGISTRY = {
     other: (pdf: number) =>
       pdf ? `드라이브의 PDF ${pdf}개는 자동 등록하지 않습니다(필요하면 [수입신고서·성적서 올리기]).` : "",
     warnings: (n: number) => (n ? `확인 필요 표시 ${n}건(재질 코드명·코드 판독 등)` : ""),
+    dummy: (n: number) => (n ? `더미(가상) 표시가 있는 서류 ${n}건은 넣지 않았습니다` : ""),
     already: (n: number) => (n ? `이미 등록된 서류 ${n}건은 다시 등록하지 않았습니다` : ""),
     failed: (reason: string) => `드라이브에서 가져오지 못했습니다: ${reason}`,
     law: (n: number, file: string) => (n ? `법령자료 재질 코드 ${n}개 (${file})` : "법령자료 재질 코드표 없음"),
   },
   decls: {
     title: "수입신고서 등록 내역",
-    sub: "수입신고서에서 읽은 항목입니다. 재질 코드가 비어 있으면 법령자료 재질 코드표의 코드를 보여 줍니다.",
+    sub: "구글 드라이브에서 가져온 수입신고서 항목입니다. 재질 코드가 비어 있으면 법령자료 재질 코드표의 코드를 보여 줍니다.",
     cols: {
       model: "모델",
       product: "제품명(한글 / 영문)",

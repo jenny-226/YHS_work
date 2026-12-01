@@ -93,8 +93,12 @@ def test_sync_registers_once(db, monkeypatch):
     assert res["records"] == ["202300000777", "202300000777"]
     prod = products_for("A")[0]
     assert prod["model"] == "RC-100" and prod["material_codes"] == ["D1000003000000"]
+    assert prod["origin"] == "drive"
     rec = get_record("202300000777")
     assert rec.factory_code == "CN111111111" and rec.sample_parts[0].part == "뚜껑"
+    from app.a2_registry.records.service import from_drive
+
+    assert from_drive(rec)
 
     again = service.sync_shipper("A", set())
     assert again["ok"] and again["new"] == 0 and again["products"] == 0
@@ -147,3 +151,43 @@ def test_changed_file_is_read_again_and_manual_duplicate_skipped(db, monkeypatch
     files["f1"]["data"]["maker_address"] = "NO. 2 ROAD"
     again = service.sync_shipper("A", set())
     assert again["new"] == 1 and again["products"] == 1
+
+
+def test_only_drive_records_listed_and_dummy_not_inserted(db, monkeypatch):
+    import copy
+
+    from fastapi.testclient import TestClient
+
+    from app.a2_registry.law_codes import service as law_codes
+    from app.a2_registry.upload.service import commit_upload, create_upload
+    from app.core.storage import drive, google_auth
+    from app.main import app
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    # 화면으로만 올린 실적(드라이브 아님)
+    manual = copy.deepcopy(DECL)
+    manual["data"]["receipt_no"] = "202300000888"
+    up = create_upload("A", [("수입신고서.json", json.dumps(manual).encode())], set())
+    commit_upload(up["upload_id"], [])
+    # 드라이브: 진짜 1건 + 더미 1건
+    dummy = copy.deepcopy(DECL)
+    dummy["data"].update(receipt_no="202300000999", maker_name="VIRTUAL APPLIANCE CO.")
+    tree = copy.deepcopy(TREE)
+    tree["m1"].append({"id": "f9", "name": "수입신고서 2.json", "mimeType": "application/json"})
+    files = {**FILES, "f9": dummy}
+    monkeypatch.setattr(drive, "status", lambda: {"ok": True, "reason": ""})
+    monkeypatch.setattr(google_auth, "headers", lambda: {"Authorization": "x"})
+    monkeypatch.setattr(service, "list_with_version", lambda fid, h: tree.get(fid, []))
+    monkeypatch.setattr(drive, "download", lambda fid, h: json.dumps(files[fid]).encode())
+    monkeypatch.setattr(law_codes, "material_code_map", lambda: {})
+    res = service.sync_shipper("A", set())
+    assert res["dummy"] == 1
+
+    client = TestClient(app)
+    recs = client.get("/api/registry/records", params={"shipper_id": "A", "status": ""}).json()
+    assert [r["record_no"] for r in recs] == ["202300000777"]
+    prods = client.get("/api/registry/products", params={"shipper_id": "A"}).json()
+    assert [p["receipt_no"] for p in prods] == ["202300000777"]

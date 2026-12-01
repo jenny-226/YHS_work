@@ -44,6 +44,7 @@ export function DriveSync({ shipperIds, onDone }: { shipperIds: string[]; onDone
   const pdf = results.reduce((n, r) => n + (r.other.pdf ?? 0), 0);
   const warnings = results.reduce((n, r) => n + r.warnings, 0);
   const already = results.reduce((n, r) => n + (r.already ?? 0), 0);
+  const dummy = results.reduce((n, r) => n + (r.dummy ?? 0), 0);
 
   return (
     <div style={{ marginBottom: space.sm, fontSize: font.sm, color: colors.muted }}>
@@ -66,8 +67,8 @@ export function DriveSync({ shipperIds, onDone }: { shipperIds: string[]; onDone
           {law && ` · ${D.law(law.count, law.file)}`}
         </div>
       )}
-      {!busy && (D.other(pdf) || D.warnings(warnings) || D.already(already)) && (
-        <div>{[D.already(already), D.other(pdf), D.warnings(warnings)].filter(Boolean).join(" ")}</div>
+      {!busy && (D.other(pdf) || D.warnings(warnings) || D.already(already) || D.dummy(dummy)) && (
+        <div>{[D.dummy(dummy), D.already(already), D.other(pdf), D.warnings(warnings)].filter(Boolean).join(" ")}</div>
       )}
       {!busy && failed.length > 0 && <Notice tone="warn">{D.failed(failed.map((f) => f.reason).join(" / "))}</Notice>}
     </div>

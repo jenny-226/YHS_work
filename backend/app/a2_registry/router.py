@@ -5,7 +5,7 @@ GET /registry/records, GET·PATCH /registry/records/{record_no}, POST /registry/
 GET /registry/alerts, GET /registry/alerts/preview, POST /registry/alerts/send
 GET /registry/factories, PATCH /registry/factories/{code} (A2-5, factory_codes/router.py)
 POST /registry/drive/sync, GET /registry/products, GET·POST /registry/law/* (A2-4, drive_sync/router.py)
-조회 API는 더미(가상·시연) 자료를 내보내지 않는다(HS 요청 11/30).
+조회 API는 구글 드라이브에서 가져온 자료만 내보낸다. 더미(가상·시연) 자료는 넣지도 보이지도 않는다(HS 요청 11/30·12/01).
 """
 
 from datetime import date
@@ -95,10 +95,11 @@ def store_folder(shipper_id: str, c: dict) -> list[str]:
 def list_records(
     shipper_id: str | None = None, maker: str = "", model: str = "", status: str = ""
 ) -> list[Record]:
+    # 구글 드라이브에서 가져온 실적만(더미·다른 경로 자료는 보이지 않음, HS 요청 12/01)
     recs = [
         r
         for r in records.list_records(shipper_id, maker, model, status)
-        if not records.record_is_dummy(r)
+        if records.from_drive(r) and not records.record_is_dummy(r)
     ]
     rows = rows_service.list_history(shipper_id) if shipper_id else []
     return records.attach_uses(recs, rows)

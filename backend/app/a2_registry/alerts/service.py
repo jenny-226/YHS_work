@@ -1,7 +1,11 @@
 """실적·해외제조업소 코드 만료 알림: 3개월 전·1개월 전 이메일, 대상·단계별 1번만. 담당: YHS [개선] A2-3·A2-5
 
 해외제조업소 코드(A2-5, RULES 11-8-1)도 같은 메일·같은 발송 기록(alerts_sent)을 쓴다.
-기록 키: 실적은 실적번호, 업소코드는 "factory_code:<코드>" — 같은 코드·같은 단계 1회.
+기록 키: 실적은 실적번호, 업소코드는 "factory_code:<코드>:<만료일>" — 같은 코드·같은 단계·같은 만료일 1회.
+  만료일이 뒤로 밀리면(연장) 키가 달라져 단계를 처음부터 다시 센다.
+  늦게 확인해 두 단계에 동시에 걸리면 가까운 단계(30일) 1번만(stage_for). 취소·확인 필요 코드는 보내지 않는다.
+  확인 시점: 프로그램 시작 후 첫 조회 때 1번, [새로고침] 때(check_factories). 메일 계정이 없으면 보내지 않고
+  화면에 '알림 대기'로 남긴다(보낸 것으로 기록하지 않음).
 
 제안서와 다름: 미팅 11/24 합의(기존 도구는 6개월·3개월 전 시트 표시). 단계는 설정값 ALERT_DAYS_BEFORE(90,30).
 만료 실적은 지우지 않는다. 메일 계정이 없으면 보내지 않고 이유를 돌려준다(DESIGN 6장).
@@ -33,11 +37,18 @@ class AlertItem(BaseModel):
     stage: int  # 90 · 30
     models: list[str] = PField(default_factory=list)
     alternative: str = ""  # 대체 실적 번호(같은 공장·재질 포함·더 늦게 만료)
+    expires_source: str = ""  # 업소코드 만료일 출처: 식약처 · 추정 · 담당자 입력
     sent: bool = False
 
     @property
     def sent_key(self) -> str:
-        return self.record_no if self.kind == "record" else f"{FACTORY_KEY}{self.record_no}"
+        if self.kind == "record":
+            return self.record_no
+        return factory_sent_key(self.record_no, self.expires_on)
+
+
+def factory_sent_key(code: str, expires_on: str) -> str:
+    return f"{FACTORY_KEY}{code}:{expires_on}"
 
 
 def stage_for(days_left: int, stages: list[int]) -> int | None:
@@ -67,9 +78,11 @@ def expiring(
     today = today or date.today()
     stages = get_settings().alert_days
     limit = within_days if within_days is not None else (max(stages) if stages else 90)
-    # 더미(가상) 실적은 알림 대상에서 뺀다(HS 요청 11/30)
+    # 구글 드라이브에서 가져온 실적만 알림 대상(더미 제외, HS 요청 11/30·12/01)
     pool = [
-        r for r in records.list_records(shipper_id, today=today) if not records.record_is_dummy(r)
+        r
+        for r in records.list_records(shipper_id, today=today)
+        if records.from_drive(r) and not records.record_is_dummy(r)
     ]
     out: list[AlertItem] = []
     for rec in pool:
@@ -98,24 +111,64 @@ def expiring(
 
 
 def _factory_items(limit: int, stages: list[int], today: date) -> list[AlertItem]:
-    """해외제조업소 코드 만료 임박(A2-5). 등록일 모르는 코드(확인 필요)는 알림에 넣지 않는다."""
+    """해외제조업소 코드 만료 임박(A2-5). 취소·확인 필요(만료일 없음)·이미 만료 코드는 넣지 않는다."""
     out: list[AlertItem] = []
     for f in factory_codes.list_factories(within_days=limit, today=today):
         days = f.days_left or 0
         stage = stage_for(days, stages) or limit
+        exp = f.expires_on or ""
         out.append(
             AlertItem(
                 kind="factory_code",
                 record_no=f.code,
                 factory=f"{f.name} ({f.code})".strip(),
                 materials=[],
-                expires_on=f.expires_on or "",
+                expires_on=exp,
                 days_left=days,
                 stage=stage,
-                sent=store.alert_sent(f"{FACTORY_KEY}{f.code}", stage),
+                models=f.models,
+                expires_source=f.expires_source
+                + (" (추정)" if f.estimated and f.expires_source != "추정" else ""),
+                sent=store.alert_sent(factory_sent_key(f.code, exp), stage),
             )
         )
     return out
+
+
+def factory_due(today: date | None = None) -> list[AlertItem]:
+    """지금 보내야 할 업소코드 알림(단계 안에 들었고 아직 안 보냄). 순수 계산 + 발송 기록 조회."""
+    today = today or date.today()
+    stages = get_settings().alert_days
+    if not stages:
+        return []
+    return [
+        a
+        for a in _factory_items(max(stages), stages, today)
+        if stage_for(a.days_left, stages) is not None and not a.sent
+    ]
+
+
+def notify_factories(today: date | None = None) -> dict:
+    """업소코드 만료 알림 메일. 보낸 것만 기록. 메일 계정이 없으면 보내지 않고 대기 건수만."""
+    due = factory_due(today)
+    if not due:
+        return {"sent": 0, "pending": 0, "reason": ""}
+    ok, why = gmail.configured()
+    if not ok:
+        return {"sent": 0, "pending": len(due), "reason": f"메일 계정을 설정하세요 ({why})"}
+    subject, body = mail_text(due, "해외제조업소 코드")
+    sent, err = gmail.send(subject, body)
+    if not sent:
+        return {"sent": 0, "pending": len(due), "reason": err}
+    to = ", ".join(gmail.recipients())
+    for a in due:
+        store.mark_alert_sent(a.sent_key, a.stage, to)
+    return {"sent": len(due), "pending": 0, "reason": ""}
+
+
+def check_factories(force: bool = False, today: date | None = None) -> dict:
+    """확인 1번: 식약처 조회(하루 캐시, force면 다시) → 만료 알림. 프로그램 시작 후 첫 조회·[새로고침]에서 부른다."""
+    return {"lookup": factory_codes.refresh_lookups(force), "notify": notify_factories(today)}
 
 
 def summary(items: list[AlertItem]) -> dict[int, int]:
@@ -135,8 +188,9 @@ def mail_text(items: list[AlertItem], shipper_label: str) -> tuple[str, str]:
         if a.kind == "factory_code":
             lines.append(
                 f"- [해외제조업소 코드] {a.factory} · 만료 {a.expires_on.replace('-', '.')}"
-                f" (D-{a.days_left}) → 갱신 등록 필요"
+                f" (D-{a.days_left}, 만료일 출처: {a.expires_source or '-'}) → 갱신 등록 필요"
             )
+            lines.append(f"  이 코드를 쓰는 모델: {', '.join(a.models) or '-'}")
             continue
         lines.append(
             f"- {a.record_no} · {a.factory} · {', '.join(a.materials)} · 만료 "

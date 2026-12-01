@@ -82,6 +82,7 @@ export interface CommitOut {
 }
 
 export interface AlertItem {
+  expires_source?: string; // 업소코드 만료일 출처
   kind: "record" | "factory_code"; // 실적 · 해외제조업소 코드(A2-5)
   record_no: string; // kind=factory_code면 업소코드
   factory: string;
@@ -94,17 +95,32 @@ export interface AlertItem {
   sent: boolean;
 }
 
-export type FactoryStatus = "유효" | "만료 임박" | "만료" | "확인 필요";
+export type FactoryStatus = "취소" | "만료" | "만료 임박" | "확인 필요" | "유효";
+export type ExpiresSource = "식약처" | "추정" | "담당자 입력" | "";
 
 export interface FactoryCode {
   code: string;
   name: string;
   address: string;
+  models: string[];
   registered_on: string | null;
   expires_on: string | null;
+  expires_source: ExpiresSource;
+  estimated: boolean; // 등록일 + 2년으로 계산(연장한 공장이면 틀릴 수 있음)
   days_left: number | null;
   status: FactoryStatus;
+  canceled: string;
+  lookup: string; // 식약처 확인 · 식약처에 없음 · 조회 전
+  manual_registered_on: string | null;
+  manual_expires_on: string | null;
+  alerts_sent: Record<string, string>; // "90"·"30" → 보낸 날
   source: string;
+}
+
+export interface FactoryRefreshOut {
+  lookup: { codes: number; found: number; missing: number; error: string };
+  notify: { sent: number; pending: number; reason: string };
+  items: FactoryCode[];
 }
 
 export interface AlertsOut {
@@ -147,6 +163,7 @@ export interface DriveSyncOut {
   other: Record<string, number>;
   warnings: number;
   already: number;
+  dummy: number;
   law: LawStatus;
   rejudged: number;
 }

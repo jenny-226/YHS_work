@@ -26,6 +26,7 @@ from pathlib import Path
 import httpx
 
 from app.a2_registry.law_codes import service as law_codes
+from app.a2_registry.records.service import is_dummy
 from app.a2_registry.upload import service as upload
 from app.a4_settings.engine.service import get_rules, rule
 from app.core.config import get_settings
@@ -144,7 +145,9 @@ def collect(root: str, shipper_id: str, list_fn: ListFn) -> dict:
 
 
 def _seen_path() -> Path:
-    return get_settings().data_path / "registry" / "drive_seen.json"
+    return (
+        get_settings().data_path / "registry" / "drive_seen_v2.json"
+    )  # v2: 드라이브 표시(origin)를 붙이려고 한 번 다시 읽음
 
 
 def _load_seen() -> dict[str, str]:
@@ -204,6 +207,7 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
         "other": {},
         "warnings": 0,
         "already": 0,
+        "dummy": 0,
     }
     st = drive.status()
     if not st["ok"]:
@@ -246,10 +250,22 @@ def sync_shipper(shipper_id: str, known: set[str], force: bool = False) -> dict:
     if not files:
         return res
     up = upload.create_upload(
-        shipper_id, files, known, code_map=law_codes.material_code_map(), models=models
+        shipper_id,
+        files,
+        known,
+        code_map=law_codes.material_code_map(),
+        models=models,
+        origin="drive",
     )
     res["warnings"] = sum(len(c["warnings"]) for c in up["candidates"])
-    out = upload.commit_upload(up["upload_id"], [])
+    # 더미(가상·시연) 표시가 있는 서류는 넣지 않는다(HS 요청 12/01)
+    dummy = [
+        {"cand_id": c["cand_id"], "skip": True}
+        for c in up["candidates"]
+        if is_dummy(c["maker_name"], c["maker_address"], c["product_en"], c["filename"])
+    ]
+    res["dummy"] = len(dummy)
+    out = upload.commit_upload(up["upload_id"], dummy)
     res.update(
         products=out["products"],
         records=out["records"],

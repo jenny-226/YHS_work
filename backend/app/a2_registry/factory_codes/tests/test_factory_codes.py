@@ -1,89 +1,287 @@
-"""해외제조업소 코드 갱신 (A2-5, RULES 11-8-1). 테스트용 코드만 쓴다."""
+"""해외제조업소 등록 만료 (A2-5). 네트워크를 쓰지 않는다: 가짜 조회 함수와 가상 코드(ZZ…)만."""
 
 from datetime import date
 
 import pytest
 
-from app.a2_registry.factory_codes.service import expires_on, status_for
+from app.a2_registry.factory_codes import mfds_lookup
+from app.a2_registry.factory_codes.service import (
+    add_years,
+    canceled_reason,
+    extract_code,
+    resolve_dates,
+    status_for,
+)
 
 STAGES = [90, 30]
-
-
-def test_expires_two_years_after_registration():
-    assert expires_on(date(2025, 1, 10), 2) == date(2027, 1, 10)
-    assert expires_on(date(2024, 2, 29), 2) == date(2026, 2, 28)
-
-
-def test_status_stages():
-    reg = date(2025, 1, 10)  # 만료 2027-01-10
-    assert status_for(reg, date(2026, 6, 1), STAGES)[0] == "유효"
-    s, exp, days = status_for(reg, date(2026, 11, 1), STAGES)  # 70일 전 → 3개월 단계
-    assert (s, exp, days) == ("만료 임박", date(2027, 1, 10), 70)
-    assert status_for(reg, date(2026, 12, 20), STAGES)[2] == 21  # 1개월 단계
-    assert status_for(reg, date(2027, 1, 10), STAGES)[0] == "만료 임박"  # 만료일 당일까지 유효
-    assert status_for(reg, date(2027, 1, 11), STAGES)[0] == "만료"
-
-
-def test_unknown_registration_is_check_needed():
-    assert status_for(None, date(2026, 11, 25), STAGES) == ("확인 필요", None, None)
+TODAY = date(2026, 12, 1)
+CODE = "ZZ000000001"
 
 
 @pytest.fixture()
-def db(tmp_path, monkeypatch):
+def fields(monkeypatch):
+    """날짜 칸 이름(설정 한 곳)을 테스트용 이름으로."""
+    monkeypatch.setattr(mfds_lookup, "REGISTERED_FIELDS", ("TEST_REG_DT",))
+    monkeypatch.setattr(mfds_lookup, "EXPIRES_FIELDS", ("TEST_EXP_DT",))
+
+
+# ── ② 업소코드 꺼내기 ──
+def test_extract_code():
+    assert extract_code("zz000000001") == CODE
+    assert extract_code("", "TEST FACTORY (zz000000001)") == CODE
+    assert extract_code("ZZ00000001") == ""  # 숫자 8자리
+    assert extract_code("ZZ0000000012") == ""  # 숫자 10자리
+
+
+# ── ④ 등록일·만료일 ──
+def test_api_expiry_field(fields):
+    item = {"TEST_REG_DT": "20240110", "TEST_EXP_DT": "20280110"}
+    assert resolve_dates(item, None, date(2030, 1, 1), 2) == (
+        date(2024, 1, 10),
+        date(2028, 1, 10),
+        "식약처",
+        False,
+    )
+
+
+def test_api_registered_only_is_estimated(fields):
+    assert resolve_dates({"TEST_REG_DT": "2025-01-10"}, None, None, 2) == (
+        date(2025, 1, 10),
+        date(2027, 1, 10),
+        "추정",
+        True,
+    )
+
+
+def test_no_dates_is_check_needed(fields):
+    reg, exp, src, est = resolve_dates({"OTHER": "x"}, None, None, 2)
+    assert (reg, exp, src, est) == (None, None, "", False)
+    assert status_for(exp, "", TODAY, STAGES) == ("확인 필요", None)
+
+
+def test_manual_used_when_api_has_no_dates(fields):
+    assert resolve_dates({}, None, date(2027, 3, 1), 2)[1:3] == (date(2027, 3, 1), "담당자 입력")
+    assert resolve_dates(None, date(2025, 3, 1), None, 2)[1:] == (
+        date(2027, 3, 1),
+        "담당자 입력",
+        True,
+    )
+
+
+def test_cancel_and_withdraw():
+    assert canceled_reason({"FCLT_RTRCN_DT": "20250101"}).startswith("시설 취소")
+    assert canceled_reason({"DSCTN_YN": "Y"}) == "등록 취하"
+    assert canceled_reason({"DSCTN_YN": "N", "FCLT_RTRCN_DT": ""}) == ""
+    assert status_for(date(2030, 1, 1), "등록 취하", TODAY, STAGES)[0] == "취소"
+
+
+def test_status_boundaries():
+    assert status_for(TODAY, "", TODAY, STAGES) == ("만료 임박", 0)  # 만료일 당일 유효
+    assert status_for(date(2026, 11, 30), "", TODAY, STAGES)[0] == "만료"
+    assert status_for(date(9999, 12, 31), "", TODAY, STAGES)[0] == "유효"
+    assert status_for(date(2027, 3, 2), "", TODAY, STAGES) == ("유효", 91)
+    assert status_for(date(2027, 3, 1), "", TODAY, STAGES) == ("만료 임박", 90)
+
+
+def test_feb_29_registration():
+    assert add_years(date(2024, 2, 29), 2) == date(2026, 2, 28)
+
+
+# ── ③ 업소코드 이진 탐색 ──
+def _fake_api(codes: list[str], rows: int):
+    calls: list[int] = []
+
+    def fetch(page: int):
+        calls.append(page)
+        start = (page - 1) * rows
+        return [{"OCTR_MNFT_BSSH_CD": c} for c in codes[start : start + rows]], len(codes)
+
+    return fetch, calls
+
+
+CODES = [f"ZZ{n:09d}" for n in range(0, 1000, 3)]  # 334건, 업소코드 순
+
+
+@pytest.mark.parametrize("want", [CODES[0], CODES[5], CODES[-1], CODES[170]])
+def test_binary_search_finds(want):
+    fetch, calls = _fake_api(CODES, 10)
+    assert mfds_lookup.search_code(want, fetch, rows=10) == {"OCTR_MNFT_BSSH_CD": want}
+    assert len(calls) <= 8  # 34페이지 → 이진 탐색
+
+
+def test_binary_search_missing():
+    fetch, _ = _fake_api(CODES, 10)
+    assert mfds_lookup.search_code("ZZ000000001", fetch, rows=10) is None  # 사이 값
+    assert mfds_lookup.search_code("ZZ999999999", fetch, rows=10) is None  # 마지막 뒤
+    assert mfds_lookup.search_code("AA000000000", fetch, rows=10) is None  # 첫 앞
+
+
+def test_field_names_only_names():
+    names, dates = mfds_lookup.field_names(
+        {"OCTR_MNFT_BSSH_CD": "x", "REG_YMD": "y", "A_DATE": "z"}
+    )
+    assert names == ["A_DATE", "OCTR_MNFT_BSSH_CD", "REG_YMD"] and dates == ["A_DATE", "REG_YMD"]
+
+
+# ── DB를 쓰는 흐름: 담당자 입력 유지, 알림 단계 ──
+@pytest.fixture()
+def db(tmp_path, monkeypatch, fields):
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "t.db"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ALERT_DAYS_BEFORE", "90,30")
     monkeypatch.setenv("FACTORY_CODE_VALID_YEARS", "2")
+    monkeypatch.setenv("MFDS_OVERSEAS_MAKER_API_KEY", "")
     from app.core.config import get_settings
 
     get_settings.cache_clear()
     from app.core.storage import local_db
 
     local_db.migrate()
+    from app.a2_registry.products.service import save_product
+
+    save_product(
+        "A",
+        {
+            "model": "TM-100",
+            "maker_code": CODE.lower(),
+            "maker_name": "TEST FACTORY",
+            "receipt_no": "202300000001",
+            "accepted_date": "2023-04-25",  # 수리일자: 만료일 계산에 쓰지 않는다
+            "origin": "drive",
+        },
+    )
     yield
     get_settings.cache_clear()
 
 
-def test_list_marks_unknown_and_alert_sent_once(db, monkeypatch):
-    from app.a2_registry.alerts import service as alerts
-    from app.a2_registry.factory_codes import service
-    from app.a2_registry.records import service as records
-    from app.core.schema.record import Record
+@pytest.fixture()
+def api(monkeypatch):
+    """가짜 식약처: CODE 항목을 바꿔 가며 쓴다."""
+    state: dict = {"item": {"OCTR_MNFT_BSSH_CD": CODE}}
+    monkeypatch.setattr(mfds_lookup, "search_code", lambda code, fetch: dict(state["item"]))
+    return state
+
+
+@pytest.fixture()
+def mail(monkeypatch):
     from app.core.storage import gmail
 
-    today = date(2026, 11, 25)
-    assert service.list_factories(today=today) == [], "가상 샘플 코드는 더 이상 넣지 않는다"
-    records.save(
-        Record(record_no="202300000101", factory_code="CN111111111", factory_name="ALPHA CO."), "A"
-    )
-    rows = {f.code: f for f in service.list_factories(today=today)}
-    assert list(rows) == ["CN111111111"]
-    code = sorted(rows)[0]
-    assert rows[code].status == "확인 필요" and rows[code].expires_on is None
-
-    # 등록일 2024-12-20 → 만료 2026-12-20, 25일 남음 → 1개월 단계
-    got = service.update_registered_on(code, "2024-12-20", today=today)
-    assert (got.expires_on, got.status, got.days_left) == ("2026-12-20", "만료 임박", 25)
-
-    items = [a for a in alerts.expiring(None, today=today) if a.kind == "factory_code"]
-    assert [(a.record_no, a.stage, a.sent) for a in items] == [(code, 30, False)]
-
-    sent_mail: list[str] = []
+    sent: list[str] = []
     monkeypatch.setattr(gmail, "configured", lambda: (True, ""))
-    monkeypatch.setattr(gmail, "send", lambda subject, body: (sent_mail.append(body) or True, ""))
+    monkeypatch.setattr(gmail, "send", lambda subject, body: (sent.append(body) or True, ""))
     monkeypatch.setattr(gmail, "recipients", lambda: ["test@example.com"])
-    assert alerts.send(None, "전체", today=today)["sent"] >= 1
-    assert "[해외제조업소 코드]" in sent_mail[0]
-    # 같은 코드·같은 단계는 다시 보내지 않는다
-    assert alerts.send(None, "전체", today=today)["sent"] == 0
+    return sent
 
 
-def test_dummy_factories_hidden(db):
+def _expiring_in(days: int) -> str:
+    return date.fromordinal(TODAY.toordinal() + days).isoformat().replace("-", "")
+
+
+def test_code_collected_with_model_and_no_accept_date(db, api):
     from app.a2_registry.factory_codes import service
-    from app.core.storage import work_db_more as store
 
-    store.save_factory(
-        {"code": "CN900000001", "name": "VIRTUAL APPLIANCE", "source": "samples(가상)"}
+    rows = service.list_factories(today=TODAY)
+    assert [(f.code, f.models, f.lookup) for f in rows] == [(CODE, ["TM-100"], "조회 전")]
+    assert rows[0].expires_on is None and rows[0].status == "확인 필요"
+
+
+def test_manual_kept_after_relookup(db, api):
+    from app.a2_registry.factory_codes import service
+
+    service.update_manual(CODE, {"expires_on": "2027-06-30"}, today=TODAY)
+    service.refresh_lookups(force=True)  # API에 날짜 없음
+    f = service.list_factories(today=TODAY)[0]
+    assert (f.expires_on, f.expires_source, f.manual_expires_on) == (
+        "2027-06-30",
+        "담당자 입력",
+        "2027-06-30",
     )
-    store.save_factory({"code": "CN222222222", "name": "BETA CO.", "source": "실적"})
-    assert [f.code for f in service.list_factories(today=date(2026, 11, 25))] == ["CN222222222"]
+    assert f.lookup == "식약처 확인"
+
+
+def test_alert_stages(db, api, mail):
+    from app.a2_registry.alerts import service as alerts
+    from app.a2_registry.factory_codes import service
+
+    def check(days: int) -> int:
+        api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(days)}
+        service.refresh_lookups(force=True)
+        return alerts.notify_factories(TODAY)["sent"]
+
+    assert check(91) == 0  # 91일: 아직
+    assert check(90) == 1  # 90일: 3개월 단계
+    assert "TM-100" in mail[-1] and "식약처" in mail[-1]
+    assert check(90) == 0  # 같은 단계 다시 안 보냄
+    assert check(30) == 1  # 30일: 1개월 단계
+    assert check(30) == 0
+    f = service.list_factories(today=TODAY)[0]
+    assert set(f.alerts_sent) == {"30"}  # 만료일이 매번 달라 지금 만료일 기준 기록만 보인다
+
+
+def test_two_stages_at_once_sends_nearest_only(db, api, mail):
+    from app.a2_registry.alerts import service as alerts
+    from app.a2_registry.factory_codes import service
+
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(20)}
+    service.refresh_lookups(force=True)
+    assert alerts.notify_factories(TODAY)["sent"] == 1
+    assert alerts.notify_factories(TODAY)["sent"] == 0
+    assert set(service.list_factories(today=TODAY)[0].alerts_sent) == {"30"}
+
+
+def test_extension_resets_stages(db, api, mail):
+    from app.a2_registry.alerts import service as alerts
+    from app.a2_registry.factory_codes import service
+
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(60)}
+    service.refresh_lookups(force=True)
+    assert alerts.notify_factories(TODAY)["sent"] == 1  # 90 단계
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(80)}  # 연장
+    service.refresh_lookups(force=True)
+    assert alerts.notify_factories(TODAY)["sent"] == 1  # 새 만료일 기준 다시
+
+
+def test_canceled_and_unknown_not_alerted(db, api, mail):
+    from app.a2_registry.alerts import service as alerts
+    from app.a2_registry.factory_codes import service
+
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(10), "DSCTN_YN": "Y"}
+    service.refresh_lookups(force=True)
+    assert service.list_factories(today=TODAY)[0].status == "취소"
+    assert alerts.notify_factories(TODAY)["sent"] == 0
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE}
+    service.refresh_lookups(force=True)
+    assert alerts.notify_factories(TODAY)["sent"] == 0
+
+
+def test_no_mail_account_keeps_pending(db, api, monkeypatch):
+    from app.a2_registry.alerts import service as alerts
+    from app.a2_registry.factory_codes import service
+    from app.core.storage import gmail
+
+    monkeypatch.setattr(gmail, "configured", lambda: (False, "GMAIL_SENDER 없음"))
+    api["item"] = {"OCTR_MNFT_BSSH_CD": CODE, "TEST_EXP_DT": _expiring_in(50)}
+    service.refresh_lookups(force=True)
+    out = alerts.notify_factories(TODAY)
+    assert out["sent"] == 0 and out["pending"] == 1  # 보낸 것으로 기록하지 않는다
+
+
+def test_only_drive_data_listed(db, api):
+    from app.a2_registry.factory_codes import service
+    from app.a2_registry.products.service import save_product
+
+    # 화면으로만 올린 수입신고서(드라이브 아님)·더미 공장은 목록에 나오지 않는다
+    save_product(
+        "A", {"model": "TM-200", "maker_code": "ZZ000000002", "receipt_no": "202300000002"}
+    )
+    save_product(
+        "A",
+        {
+            "model": "TM-300",
+            "maker_code": "ZZ000000003",
+            "maker_name": "VIRTUAL FACTORY",
+            "receipt_no": "202300000003",
+            "origin": "drive",
+        },
+    )
+    assert [f.code for f in service.list_factories(today=TODAY)] == [CODE]

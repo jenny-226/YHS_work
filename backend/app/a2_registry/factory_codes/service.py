@@ -1,140 +1,289 @@
-"""해외제조업소 코드 갱신 관리. 담당: YHS [신규] A2-5
+"""해외제조업소 등록 만료 관리. 담당: YHS [신규] A2-5 (제안서 2번, HS 결정 11/25 · 흐름 HS 요청 12/01)
 
-제안서 2번, HS 결정 11/25로 범위에 다시 넣음(RULES 11-8-1).
-- 만료일 = 등록(갱신)일 + FACTORY_CODE_VALID_YEARS(기본 2년).
-  근거: 수입식품안전관리 특별법 시행규칙(해외제조업소 등록 유효기간) — 최신본 확인 필요.
-- 등록일을 모르면 만료일을 추측하지 않고 "확인 필요"로 둔다.
-- 코드 목록은 등록된 실적·제품(수입신고서·성적서, 드라이브 모델 폴더 포함)의 제조업소 코드에서만 모은다.
-  가상 샘플(samples/mfds/factories.json)은 더 이상 넣지 않고, 더미 표시가 있는 코드는 목록에서 뺀다(HS 요청 11/30).
-  이미 저장된 등록일(담당자 입력)은 덮어쓰지 않는다.
+흐름: ① 수입신고서 → ② 업소코드 꺼내기 → ③ 식약처에 그 코드 검색 → ④ 등록일·만료일 → ⑤ 만료 3개월·1개월 전 알림(alerts)
 
-공개 함수(다른 영역·alerts는 이것만): expires_on, status_for, list_factories, update_registered_on
+① 구글 드라이브에서 가져온 수입신고서(products, origin=drive)와 실적의 해외제조업소 칸만 본다.
+   더미·드라이브 밖 자료(화면 올리기만 한 것, 예전 적재본)의 코드는 목록에 나오지 않는다(HS 요청 12/01).
+   **수입신고서 수리일자는 쓰지 않는다**(공장 만료일과 관계없음).
+② 업소코드 = 영문 2자 + 숫자 9자리(대문자). 코드마다 공장명·주소·그 코드를 쓴 모델. 같은 코드는 한 줄.
+③ mfds_lookup.lookup(이진 탐색, 하루 캐시). 화면 목록은 캐시만 보고, 조회는 refresh_lookups(시작 시·새로고침)에서.
+④ 등록일·만료일: 위에서부터 처음 있는 값 + 출처(DATE_ORDER).
+   1 식약처: API 만료일 칸 그대로  2 추정: API 등록일 + FACTORY_CODE_VALID_YEARS(기본 2)
+   3 담당자 입력(다시 조회해도 덮어쓰지 않음)  4 없음 → 만료일 비우고 "확인 필요"(짐작하지 않음)
+   근거: 수입식품안전관리 특별법 시행규칙(해외제조업소 등록 유효기간) — 최신본 확인 필요.
+상태(위에서부터 처음 맞는 것): 취소(시설 취소일 있음·등록 취하 Y) → 만료(만료일 < 오늘, 당일까지 유효)
+   → 만료 임박(남은 날 ≤ 가장 이른 알림 단계, 기본 90) → 확인 필요(만료일 없음) → 유효(9999-12-31 포함).
+
+저장(local_db factories 표, 칸은 그대로): registered_on·expires_on = **담당자 입력값만**, name·address = 찾은 값,
+source = 코드를 찾은 곳(담당자 입력이 있으면 '담당자'), status = 마지막으로 계산한 상태(참고용).
+
+공개 함수(다른 영역·alerts는 이것만): extract_code, add_years, resolve_dates, canceled_reason, status_for,
+list_factories, update_manual, refresh_lookups
 """
 
+import re
 from datetime import date
 
-from app.a2_registry.factory_codes.models import FactoryCode, FactoryStatus
-from app.a2_registry.records.service import is_dummy, record_is_dummy, to_date
+from app.a2_registry.factory_codes import mfds_lookup
+from app.a2_registry.factory_codes.models import ExpiresSource, FactoryCode, FactoryStatus
+from app.a2_registry.records.service import (
+    from_drive,
+    is_dummy,
+    product_from_drive,
+    record_is_dummy,
+    to_date,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.mfds import MfdsError
 from app.core.storage import work_db_more as store
 
-DUMMY_SOURCE = "samples(가상)"  # 예전에 가상 샘플에서 넣은 줄의 출처 표시
+CODE_RE = re.compile(r"(?<![A-Z0-9])([A-Z]{2}\d{9})(?![0-9])")
+FACTORY_KEY = "factory_code:"  # alerts_sent 기록 키 앞 글자: factory_code:<코드>:<만료일>
+MANUAL_SOURCE = "담당자"
+_last_lookup: dict[str, str] = {"error": "", "at": ""}
 
 
-def row_is_dummy(row: dict) -> bool:
-    return row.get("source") == DUMMY_SOURCE or is_dummy(row.get("name"), row.get("address"))
+def extract_code(*texts: object) -> str:
+    """'ALPHA CO. (cn123456789)' → 'CN123456789'. 영문 2자 + 숫자 9자리. 없으면 ''. 순수 함수."""
+    m = CODE_RE.search(" ".join(str(t) for t in texts if t).upper())
+    return m.group(1) if m else ""
 
 
-def expires_on(registered_on: date, years: int | None = None) -> date:
-    """등록(갱신)일 + 설정 년수. 2월 29일은 28일로."""
-    y = years if years is not None else get_settings().factory_code_valid_years
+def add_years(d: date, years: int) -> date:
+    """2월 29일 + n년이 없는 해면 2월 28일."""
     try:
-        return registered_on.replace(year=registered_on.year + y)
+        return d.replace(year=d.year + years)
     except ValueError:
-        return registered_on.replace(year=registered_on.year + y, day=28)
+        return d.replace(year=d.year + years, day=28)
+
+
+def _first_date(item: dict | None, fields: tuple[str, ...]) -> date | None:
+    for f in fields:
+        d = to_date(str((item or {}).get(f) or ""))
+        if d:
+            return d
+    return None
+
+
+def resolve_dates(
+    item: dict | None,
+    manual_registered: date | None,
+    manual_expires: date | None,
+    years: int,
+) -> tuple[date | None, date | None, ExpiresSource, bool]:
+    """(등록일, 만료일, 출처, 추정 여부). 위에서부터 처음 있는 값. 순수 함수."""
+    api_reg = _first_date(item, mfds_lookup.REGISTERED_FIELDS)
+    api_exp = _first_date(item, mfds_lookup.EXPIRES_FIELDS)
+    if api_exp:
+        return api_reg, api_exp, "식약처", False
+    if api_reg:
+        return api_reg, add_years(api_reg, years), "추정", True
+    if manual_expires:
+        return manual_registered, manual_expires, "담당자 입력", False
+    if manual_registered:  # 담당자가 등록일만 넣음 → 등록일 + 년수(화면에 '추정'도 같이)
+        return manual_registered, add_years(manual_registered, years), "담당자 입력", True
+    return None, None, "", False
+
+
+def canceled_reason(item: dict | None) -> str:
+    """시설 취소일이 있거나 등록 취하 Y면 사유. 아니면 ''. 순수 함수."""
+    item = item or {}
+    out = []
+    if str(item.get(mfds_lookup.FIELD_CANCELED) or "").strip():
+        out.append(f"시설 취소({item[mfds_lookup.FIELD_CANCELED]})")
+    if str(item.get(mfds_lookup.FIELD_WITHDRAWN) or "").strip().upper() == "Y":
+        out.append("등록 취하")
+    return ", ".join(out)
 
 
 def status_for(
-    registered_on: date | None, today: date, stages: list[int], years: int | None = None
-) -> tuple[FactoryStatus, date | None, int | None]:
-    """(상태, 만료일, 남은 날). 순수 함수. 만료일 당일까지는 유효."""
-    if registered_on is None:
-        return "확인 필요", None, None
-    exp = expires_on(registered_on, years)
-    days = (exp - today).days
+    expires: date | None, canceled: str, today: date, stages: list[int]
+) -> tuple[FactoryStatus, int | None]:
+    """(상태, 남은 날). 위에서부터 처음 맞는 것. 만료일 당일까지는 유효. 순수 함수."""
+    days = (expires - today).days if expires else None
+    if canceled:
+        return "취소", days
+    if expires is None or days is None:
+        return "확인 필요", None
     if days < 0:
-        return "만료", exp, days
+        return "만료", days
     if stages and days <= max(stages):
-        return "만료 임박", exp, days
-    return "유효", exp, days
+        return "만료 임박", days
+    return "유효", days
 
 
 def _discovered() -> dict[str, dict]:
-    """등록 데이터(실적·제품)에서 코드 모으기. 더미는 뺀다. code → {name, address, source}"""
+    """등록 데이터(수입신고서 제품·실적)에서 업소코드 모으기. 더미 제외. code → {name, address, models, source}"""
     found: dict[str, dict] = {}
 
-    def add(code: str, name: str, address: str, source: str) -> None:
-        code = (code or "").strip().upper()
+    def add(code: str, name: str, address: str, models: list[str], source: str) -> None:
         if not code or is_dummy(name, address):
             return
-        cur = found.setdefault(code, {"name": "", "address": "", "source": source})
+        cur = found.setdefault(code, {"name": "", "address": "", "models": [], "source": source})
         cur["name"] = cur["name"] or (name or "")
         cur["address"] = cur["address"] or (address or "")
+        for m in models:
+            m = (m or "").upper()
+            if m and m not in cur["models"]:
+                cur["models"].append(m)
 
-    for rec, _ in store.list_records():
-        if record_is_dummy(rec):
-            continue
-        add(rec.factory_code, rec.factory_name, rec.factory_address, "실적")
     for p in store.list_products():
+        if not product_from_drive(p):
+            continue
+        code = extract_code(p.get("maker_code"), p.get("maker_name"))
         add(
-            p.get("maker_code", ""),
+            code,
             p.get("maker_name", ""),
             p.get("maker_address", ""),
+            [p.get("model", "")],
             "제품 등록",
         )
+    for rec, _ in store.list_records():
+        if not from_drive(rec) or record_is_dummy(rec):
+            continue
+        code = extract_code(rec.factory_code, rec.factory_name)
+        add(code, rec.factory_name, rec.factory_address, rec.products, "드라이브 실적")
     return found
 
 
-def sync() -> None:
-    """새로 보인 코드를 표에 넣는다. 저장된 등록일·이름은 그대로 둔다."""
+def _rows() -> dict[str, dict]:
+    """드라이브 자료에서 찾은 코드만. 저장된 줄(담당자 입력)을 이어 쓰고, 새 코드는 표에 넣는다."""
+    saved = {r["code"]: r for r in store.list_factories() if CODE_RE.fullmatch(r["code"] or "")}
+    rows: dict[str, dict] = {}
     for code, info in _discovered().items():
-        if store.get_factory(code):
-            continue
-        store.save_factory(
-            {"code": code, **info, "registered_on": None, "expires_on": None, "status": "확인 필요"}
-        )
+        if code in saved:
+            rows[code] = saved[code]
+        cur = rows.get(code)
+        if cur is None:
+            cur = {
+                "code": code,
+                "name": info["name"],
+                "address": info["address"],
+                "registered_on": None,
+                "expires_on": None,
+                "status": "확인 필요",
+                "source": info["source"],
+            }
+            store.save_factory(cur)
+            rows[code] = cur
+        cur["_models"] = info["models"]
+        cur["name"] = cur.get("name") or info["name"]
+        cur["address"] = cur.get("address") or info["address"]
+    return rows
 
 
-def _to_model(row: dict, today: date, stages: list[int]) -> FactoryCode:
-    reg = to_date(row.get("registered_on"))
-    status, exp, days = status_for(reg, today, stages)
+def _sent_dates(code: str, expires_on: str | None) -> dict[str, str]:
+    """지금 만료일 기준 단계별 보낸 날. 만료일이 바뀌면(연장) 비어서 처음부터 다시 센다."""
+    if not expires_on:
+        return {}
+    key = f"{FACTORY_KEY}{code}:{expires_on}"
+    return {
+        str(r["stage"]): str(r["sent_at"])[:10]
+        for r in store.list_alerts_sent()
+        if r["record_no"] == key
+    }
+
+
+def build(row: dict, item: dict | None, looked_up: bool, today: date) -> FactoryCode:
+    s = get_settings()
+    man_reg = to_date(row.get("registered_on"))
+    man_exp = to_date(row.get("expires_on"))
+    reg, exp, src, est = resolve_dates(item, man_reg, man_exp, s.factory_code_valid_years)
+    canceled = canceled_reason(item)
+    status, days = status_for(exp, canceled, today, s.alert_days)
+    if item:
+        lookup = "식약처 확인"
+    elif looked_up:
+        lookup = "식약처에 없음"
+    else:
+        lookup = "조회 전"
     return FactoryCode(
         code=row["code"],
-        name=row.get("name") or "",
-        address=row.get("address") or "",
+        name=row.get("name") or str((item or {}).get(mfds_lookup.FIELD_NAME) or ""),
+        address=row.get("address") or str((item or {}).get(mfds_lookup.FIELD_ADDR) or ""),
+        models=row.get("_models", []),
         registered_on=reg.isoformat() if reg else None,
         expires_on=exp.isoformat() if exp else None,
+        expires_source=src,
+        estimated=est,
         days_left=days,
         status=status,
+        canceled=canceled,
+        lookup=lookup,
+        manual_registered_on=man_reg.isoformat() if man_reg else None,
+        manual_expires_on=man_exp.isoformat() if man_exp else None,
+        alerts_sent=_sent_dates(row["code"], exp.isoformat() if exp else None),
         source=row.get("source") or "",
     )
 
 
 def list_factories(within_days: int | None = None, today: date | None = None) -> list[FactoryCode]:
-    """전체 목록. within_days를 주면 그 안에 만료되는 코드만(이미 만료·확인 필요 제외)."""
-    sync()
+    """전체 목록(식약처는 캐시만 본다). within_days를 주면 그 안에 만료되는 코드만(취소·확인 필요·만료 제외)."""
     today = today or date.today()
-    stages = get_settings().alert_days
-    out = [_to_model(r, today, stages) for r in store.list_factories() if not row_is_dummy(r)]
+    out = []
+    for row in _rows().values():
+        if is_dummy(row.get("name"), row.get("address")) or row.get("source") == "samples(가상)":
+            continue
+        looked_up, item = mfds_lookup.cached(row["code"])
+        out.append(build(row, item, looked_up, today))
     if within_days is not None:
-        out = [f for f in out if f.days_left is not None and 0 <= f.days_left <= within_days]
-    order = {"만료": 0, "만료 임박": 1, "확인 필요": 2, "유효": 3}
+        out = [
+            f
+            for f in out
+            if f.status not in ("취소", "확인 필요")
+            and f.days_left is not None
+            and 0 <= f.days_left <= within_days
+        ]
+    order = {"취소": 0, "만료": 1, "만료 임박": 2, "확인 필요": 3, "유효": 4}
     return sorted(
         out, key=lambda f: (order[f.status], f.days_left if f.days_left is not None else 0, f.code)
     )
 
 
-def update_registered_on(
-    code: str, registered_on: str | None, today: date | None = None
-) -> FactoryCode:
-    row = store.get_factory(code.upper())
+def refresh_lookups(force: bool = False) -> dict:
+    """모든 코드를 식약처에서 찾는다(하루 캐시, force면 다시). 키 없음 등 같은 오류면 바로 멈춘다."""
+    codes = sorted(_rows())
+    found = missing = 0
+    error = ""
+    for code in codes:
+        try:
+            item = mfds_lookup.lookup(code, force)
+        except MfdsError as e:
+            error = str(e)
+            break
+        if item:
+            found += 1
+        else:
+            missing += 1
+    _last_lookup.update(error=error, at=date.today().isoformat())
+    return {"codes": len(codes), "found": found, "missing": missing, "error": error}
+
+
+def last_lookup() -> dict[str, str]:
+    return dict(_last_lookup)
+
+
+def update_manual(code: str, changes: dict, today: date | None = None) -> FactoryCode:
+    """담당자 입력(등록일·만료일). 보낸 칸만 바꾸고, 빈 값이면 지운다. 다시 조회해도 유지된다."""
+    code = extract_code(code) or code.strip().upper()
+    rows = _rows()
+    row = rows.get(code)
     if not row:
         raise AppError("not_found", f"해외제조업소 코드 {code}이(가) 없습니다.", 404)
-    reg = to_date(registered_on) if registered_on else None
-    if registered_on and not reg:
-        raise AppError("invalid_input", "등록일은 YYYY-MM-DD 형식으로 넣어 주세요.")
-    today = today or date.today()
-    model = _to_model(
-        {**row, "registered_on": reg.isoformat() if reg else None}, today, get_settings().alert_days
-    )
+    for key in ("registered_on", "expires_on"):
+        if key not in changes:
+            continue
+        raw = changes[key]
+        d = to_date(raw) if raw else None
+        if raw and not d:
+            raise AppError("invalid_input", "날짜는 YYYY-MM-DD 형식으로 넣어 주세요.")
+        row[key] = d.isoformat() if d else None
+    if row.get("registered_on") or row.get("expires_on"):
+        row["source"] = MANUAL_SOURCE
+    looked_up, item = mfds_lookup.cached(code)
+    model = build(row, item, looked_up, today or date.today())
     store.save_factory(
-        {
-            **row,
-            "registered_on": model.registered_on,
-            "expires_on": model.expires_on,
-            "status": model.status,
-            "source": row.get("source") or "담당자",
-        }
+        {**{k: v for k, v in row.items() if not k.startswith("_")}, "status": model.status}
     )
     return model

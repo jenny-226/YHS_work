@@ -17,7 +17,7 @@ import re
 import uuid
 from pathlib import Path
 
-from app.a2_registry.products.service import latest_for_model, save_product
+from app.a2_registry.products.service import latest_for_model, products_for, save_product
 from app.a2_registry.records import service as records
 from app.a2_registry.upload.models import Candidate, ImportDecl, TestReport
 from app.a3_judge.history_lookup.model_key import model_from_name, product_base
@@ -246,6 +246,7 @@ def create_upload(
     known: set[str],
     code_map: dict[str, str] | None = None,
     models: dict[str, str] | None = None,
+    origin: str = "manual",
 ) -> dict:
     """models: 파일 이름 → 모델(드라이브 모델 폴더 이름). 판독 값에 모델이 없을 때만 쓴다."""
     cands: list[Candidate] = []
@@ -260,7 +261,8 @@ def create_upload(
         if not c.model and models and models.get(filename):
             c.model = models[filename].upper()
         c.sha256 = sha
-        if sha in done:
+        c.origin = "drive" if origin == records.DRIVE_ORIGIN else "manual"
+        if sha in done and c.origin != "drive":
             c.warnings.append(W_ALREADY)
         cands.append(c)
     upload_id = uuid.uuid4().hex[:12]
@@ -278,7 +280,7 @@ def _merge_record(rec: Record | None, c: Candidate) -> Record:
     ev = Evidence(
         source="IMPORT_DECL" if c.kind == "수입신고서" else "TEST_REPORT",
         ref=c.doc_id or c.receipt_no,
-        note=f"{c.kind} {c.filename}",
+        note=(f"{records.DRIVE_NOTE} " if c.origin == "drive" else "") + f"{c.kind} {c.filename}",
     )
     rec.factory_code = rec.factory_code or c.maker_code
     rec.factory_name = rec.factory_name or c.maker_name
@@ -323,7 +325,9 @@ def commit_upload(upload_id: str, edits: list[dict]) -> dict:
             continue
         # 같은 내용이 이미 등록됨(드라이브 동기화·이전 올리기). 담당자가 칸을 고쳤으면 고친 값으로 등록한다
         changed = any(k not in ("cand_id",) for k in edit)
-        if c.sha256 and (c.sha256 in done or c.sha256 in new_hashes) and not changed:
+        # 드라이브 자료는 늘 등록한다(같은 서류를 화면으로 먼저 올렸어도 드라이브 자료로 표시되게)
+        dup = c.sha256 and (c.sha256 in done or c.sha256 in new_hashes)
+        if dup and not changed and c.origin != "drive":
             already += 1
             continue
         if not c.receipt_no:
@@ -346,6 +350,14 @@ def commit_upload(upload_id: str, edits: list[dict]) -> dict:
                     "accepted_date": c.approved_on,
                     "inspection_type": c.inspection_type,
                     "source": c.doc_id,
+                    # 드라이브에서 온 제품을 화면으로 다시 올려도 드라이브 자료 표시는 유지
+                    "origin": "drive"
+                    if c.origin == "drive"
+                    or any(
+                        records.product_from_drive(p) and p.get("receipt_no") == c.receipt_no
+                        for p in products_for(shipper_id, c.model)
+                    )
+                    else "manual",
                 },
             )
             saved_products += 1

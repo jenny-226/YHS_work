@@ -6,6 +6,7 @@ import type {
   CommitOut,
   DriveSyncOut,
   FactoryCode,
+  FactoryRefreshOut,
   ImportDeclItem,
   LawStatus,
   MailPreview,
@@ -51,11 +52,14 @@ export const previewAlertMail = (shipperId: string) =>
 export const getFactories = (withinDays?: number) =>
   api<FactoryCode[]>(`/registry/factories${qs({ within_days: withinDays })}`);
 
-export const patchFactory = (code: string, registeredOn: string | null) =>
+export const patchFactory = (code: string, changes: { registered_on?: string | null; expires_on?: string | null }) =>
   api<FactoryCode>(`/registry/factories/${encodeURIComponent(code)}`, {
     method: "PATCH",
-    body: JSON.stringify({ registered_on: registeredOn }),
+    body: JSON.stringify(changes),
   });
+
+// [새로고침]: 식약처 다시 조회 → 만료 3개월·1개월 전 알림
+export const refreshFactories = () => api<FactoryRefreshOut>("/registry/factories/refresh", { method: "POST" });
 
 export const sendAlerts = (shipperId: string) =>
   api<SendOut>(`/registry/alerts/send${qs({ shipper_id: shipperId })}`, { method: "POST" });

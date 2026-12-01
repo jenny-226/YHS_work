@@ -52,6 +52,7 @@ class Candidate(BaseModel):
     filename: str
     doc_id: str = ""  # 저장한 원본(로컬 사본) id
     sha256: str = ""  # 파일 내용 해시. 수동 올리기·드라이브 동기화 중복 등록 막기
+    origin: Literal["manual", "drive"] = "manual"  # 화면으로 올림 · 구글 드라이브 동기화
     receipt_no: str = ""
     model: str = ""
     product_ko: str = ""
