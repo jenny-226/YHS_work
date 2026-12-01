@@ -3,6 +3,7 @@
 POST /registry/upload, GET /registry/upload/{upload_id}, POST /registry/upload/{upload_id}/commit
   겹치는 서류는 Diff 검수(edits[].accept에 든 칸만 반영, HS 요청 12/01)
 GET /registry/records, GET·PATCH /registry/records/{record_no}, POST /registry/records/{no}/approval
+POST /registry/approval/check (판정일자 자동 조회: 접수번호 → 통지번호 → 유니패스 API004, approval/service.py)
 GET /registry/alerts, GET /registry/alerts/preview, POST /registry/alerts/send
 GET /registry/factories, PATCH /registry/factories/{code} (A2-5, factory_codes/router.py)
 POST /registry/drive/sync, GET·PATCH /registry/products, GET·POST /registry/law/* (A2-4, drive_sync/router.py)
@@ -10,6 +11,7 @@ POST /registry/sheet/import (기존 검역이력 시트 이관, sheet_import/rou
 조회 API는 구글 드라이브에서 가져온 자료만 내보낸다. 더미(가상·시연) 자료는 넣지도 보이지도 않는다(HS 요청 11/30·12/01).
 """
 
+import threading
 from datetime import date
 
 from fastapi import APIRouter, File, Form, UploadFile
@@ -18,6 +20,8 @@ from pydantic import Field as PField
 
 from app.a1_history.rows import service as rows_service
 from app.a2_registry.alerts import service as alerts
+from app.a2_registry.approval import service as approval
+from app.a2_registry.approval import unipass_api as approval_api
 from app.a2_registry.drive_sync import service as drive_sync
 from app.a2_registry.drive_sync.router import router as drive_sync_router
 from app.a2_registry.factory_codes.router import router as factory_codes_router
@@ -31,13 +35,27 @@ from app.core.errors import AppError
 from app.core.schema.record import Record
 from app.core.storage import drive, gmail
 from app.core.storage import work_db_more as store
-from app.core.unipass import client as unipass
 
 router = APIRouter(prefix="/registry", tags=["registry"])
 router.include_router(factory_codes_router)
 router.include_router(drive_sync_router)
 router.include_router(sheet_import_router)
-DEFAULT_PREFIXES = ["2BB", "2BD", "2BH", "2CE", "2BC"]  # 기존 도구에서 확인된 통지번호 앞 글자
+_approval_started = threading.Event()
+
+
+def _approval_check_once() -> None:
+    """프로그램 시작 후 첫 실적 조회 때 1번, 뒤에서 판정일자 조회(판정 전은 다음 날, 못 찾음은 7일 뒤 다시)."""
+    if _approval_started.is_set() or not approval_api.live_ready():
+        return
+    _approval_started.set()
+
+    def run() -> None:
+        try:
+            approval.check_all()
+        except Exception:  # noqa: BLE001 - 시작 확인이 실패해도 화면은 계속(오류는 다시 조회 때 보인다)
+            pass
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 class CommitIn(BaseModel):
@@ -144,6 +162,7 @@ def store_folder(shipper_id: str, c: dict) -> list[str]:
 def list_records(
     shipper_id: str | None = None, maker: str = "", model: str = "", status: str = ""
 ) -> list[dict]:
+    _approval_check_once()
     # 구글 드라이브에서 가져온 실적만(더미·다른 경로 자료는 보이지 않음, HS 요청 12/01)
     recs = [
         r
@@ -151,9 +170,15 @@ def list_records(
         if records.from_drive(r) and not records.record_is_dummy(r)
     ]
     rows = rows_service.list_history(shipper_id) if shipper_id else []
-    # 빈 필수 칸(보완 필요): 해외제조업소 코드·재질·승인일 (HS 요청 12/01)
+    # 빈 필수 칸(보완 필요): 해외제조업소 코드·재질·판정일자 (HS 요청 12/01)
+    # approval_state: 유효·만료 임박·만료·판정 전·확인 필요 / approval: 통지번호·접수일자·판정일자·출처·이유
     return [
-        {**r.model_dump(mode="json"), "missing": records.missing_fields(r)}
+        {
+            **r.model_dump(mode="json"),
+            "missing": records.missing_fields(r),
+            "approval_state": records.approval_state(r),
+            "approval": approval.view(r.record_no),
+        }
         for r in records.attach_uses(recs, rows)
     ]
 
@@ -174,22 +199,25 @@ def patch_record(record_no: str, body: RecordPatch) -> Record:
 
 @router.post("/records/{record_no}/approval")
 def lookup_approval(record_no: str) -> Record:
-    """유니패스 검사검역내역으로 승인일(검사/검역 결정일) 조회. live 모드에서만."""
-    got = store.get_record(record_no)
-    if not got:
+    """판정일자 다시 조회(접수번호 → 통지번호 → 유니패스 검사검역내역 API004). 담당자 입력(MANUAL)은 유지."""
+    if not store.get_record(record_no):
         raise AppError("not_found", f"실적 {record_no}이(가) 없습니다.", 404)
-    rec, sid = got
-    prefixes = [r.ntfc_no[:3] for r, _ in store.list_records() if r.ntfc_no] + DEFAULT_PREFIXES
-    info = unipass.find_approval(record_no, list(dict.fromkeys(prefixes)))
-    if not info:
-        raise AppError(
-            "not_found", "유니패스에서 승인일을 찾지 못했습니다(live 모드·키 확인).", 404
-        )
-    rec.ntfc_no = info["ntfc"]
-    rec.approved_on = info["approved"] or rec.approved_on
-    rec.applied_on = info["applied"] or rec.applied_on
-    rec.memo = f"유니패스 검사검역내역 {info['ntfc']} ({info.get('office', '')})"
-    return records.save(rec, sid)
+    info = approval.lookup(record_no, force=True)
+    if info.error:
+        raise AppError("unipass_error", f"{info.error} - 다음 실행에서 다시 조회합니다.", 502)
+    return records.get_record(record_no)
+
+
+@router.get("/records/{record_no}/approval")
+def get_approval(record_no: str) -> dict:
+    """판정일자 조회 정보: 통지번호·접수일자·판정일자·합격·검사소·출처·인정 모델·확인 필요 이유."""
+    return approval.view(record_no)
+
+
+@router.post("/approval/check")
+def check_approvals(shipper_id: str | None = None, force: bool = False) -> dict:
+    """드라이브 실적 전체 판정일자 조회. 통신·인증 오류가 나면 멈추고 다음 실행에서 다시 한다."""
+    return approval.check_all(shipper_id, force=force)
 
 
 @router.get("/alerts")

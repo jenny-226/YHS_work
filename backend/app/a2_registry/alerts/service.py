@@ -1,7 +1,9 @@
 """실적·해외제조업소 코드 만료 알림: 3개월 전·1개월 전 이메일, 대상·단계별 1번만. 담당: YHS [개선] A2-3·A2-5
 
 해외제조업소 코드(A2-5, RULES 11-8-1)도 같은 메일·같은 발송 기록(alerts_sent)을 쓴다.
-기록 키: 실적은 실적번호, 업소코드는 "factory_code:<코드>:<만료일>" — 같은 코드·같은 단계·같은 만료일 1회.
+실적 만료일 = 검증된 판정일자 + 5년(records/service.py). 판정일자가 없으면(확인 필요·판정 전) 알림 대상이 아니다.
+기록 키: 실적은 "<실적번호>:<만료일>", 업소코드는 "factory_code:<코드>:<만료일>" — 같은 대상·같은 단계·같은 만료일 1회.
+  판정일자가 바뀌어 만료일이 바뀌면 키가 달라져 단계를 처음부터 다시 센다(HS 요청 12/01).
   만료일이 뒤로 밀리면(연장) 키가 달라져 단계를 처음부터 다시 센다.
   늦게 확인해 두 단계에 동시에 걸리면 가까운 단계(30일) 1번만(stage_for). 취소·확인 필요 코드는 보내지 않는다.
   확인 시점: 프로그램 시작 후 첫 조회 때 1번, [새로고침] 때(check_factories). 메일 계정이 없으면 보내지 않고
@@ -17,6 +19,7 @@ from typing import Literal
 from pydantic import BaseModel
 from pydantic import Field as PField
 
+from app.a2_registry.approval import store as approval_store
 from app.a2_registry.factory_codes import service as factory_codes
 from app.a2_registry.records import service as records
 from app.core.config import get_settings
@@ -38,13 +41,20 @@ class AlertItem(BaseModel):
     models: list[str] = PField(default_factory=list)
     alternative: str = ""  # 대체 실적 번호(같은 공장·재질 포함·더 늦게 만료)
     expires_source: str = ""  # 업소코드 만료일 출처: 식약처 · 추정 · 담당자 입력
+    applied_on: str = ""  # 실적 접수일자(rqstDt) — 표시만
+    approved_on: str = ""  # 실적 판정일자(inscQuanDtrmDt) — 만료 기준
+    date_source: str = ""  # 판정일 출처: UNIPASS · PDF · MANUAL
     sent: bool = False
 
     @property
     def sent_key(self) -> str:
         if self.kind == "record":
-            return self.record_no
+            return record_sent_key(self.record_no, self.expires_on)
         return factory_sent_key(self.record_no, self.expires_on)
+
+
+def record_sent_key(record_no: str, expires_on: str) -> str:
+    return f"{record_no}:{expires_on}"
 
 
 def factory_sent_key(code: str, expires_on: str) -> str:
@@ -93,6 +103,7 @@ def expiring(
         if days < 0 or days > limit:
             continue
         stage = stage_for(days, stages) or limit
+        info = approval_store.get(rec.record_no)
         out.append(
             AlertItem(
                 record_no=rec.record_no,
@@ -103,7 +114,10 @@ def expiring(
                 stage=stage,
                 models=rec.products,
                 alternative=_alternative(rec, pool),
-                sent=store.alert_sent(rec.record_no, stage),
+                applied_on=rec.applied_on or "",
+                approved_on=rec.approved_on or "",
+                date_source=info.date_source if info else "",
+                sent=store.alert_sent(record_sent_key(rec.record_no, rec.expires_on or ""), stage),
             )
         )
     out.extend(_factory_items(limit, stages, today))
@@ -194,13 +208,24 @@ def mail_text(items: list[AlertItem], shipper_label: str) -> tuple[str, str]:
             continue
         lines.append(
             f"- {a.record_no} · {a.factory} · {', '.join(a.materials)} · 만료 "
-            f"{a.expires_on.replace('-', '.')} (D-{a.days_left})"
+            f"{_dot(a.expires_on)} (D-{a.days_left})"
+        )
+        lines.append(
+            f"  접수일자 {_dot(a.applied_on) or '-'} · 판정일자 {_dot(a.approved_on) or '-'}"
+            f" (판정일 출처: {DATE_SOURCE_LABEL.get(a.date_source, a.date_source or '-')})"
         )
         alt = (
             f"대체 실적 {a.alternative}" if a.alternative else "대체 실적 없음, 정밀검사 준비 필요"
         )
-        lines.append(f"  이 실적을 쓰는 모델: {', '.join(a.models) or '-'} → {alt}")
+        lines.append(f"  인정 모델: {', '.join(a.models) or '-'} → {alt}")
     return subject, "\n".join(lines)
+
+
+DATE_SOURCE_LABEL = {"UNIPASS": "유니패스", "PDF": "성적서 PDF", "MANUAL": "담당자 입력"}
+
+
+def _dot(d: str) -> str:
+    return (d or "").replace("-", ".")
 
 
 def _stage_label(days: int) -> str:

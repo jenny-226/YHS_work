@@ -20,6 +20,7 @@ import re
 import uuid
 from pathlib import Path
 
+from app.a2_registry.approval import store as approval_store
 from app.a2_registry.products.service import (
     color_required,
     get_product,
@@ -384,8 +385,16 @@ def _save_record(shipper_id: str, c: Candidate, accepted: set[str] | None) -> Re
     )
     if all(e.ref != ev.ref for e in rec.evidence):
         rec.evidence.append(ev)
-    if not rec.approved_on:
-        rec.memo = "승인일 확인 필요(유니패스 검사검역내역 조회)"
+    if c.kind == "시험성적서" and c.applied_on:
+        # 성적서 접수일은 유니패스 접수일자(rqstDt)와 대조만 한다(다르면 경고). 만료 계산에 쓰지 않는다
+        info = approval_store.get(rec.record_no) or approval_store.ApprovalInfo(
+            receipt_no=rec.record_no
+        )
+        info.report_applied_on = c.applied_on
+        approval_store.put(info)
+    if not approval_store.verified_date(rec.record_no):
+        # 서류의 승인일(신고수리일 등)은 판정일자로 쓰지 않는다. 판정일자는 유니패스 API004·성적서 PDF·담당자 입력만
+        rec.memo = "판정일자 확인 필요(유니패스 검사검역내역 조회)"
     elif old is None and c.kind == "검역이력":
         rec.memo = MEMO_FROM_SHEET
     return records.save(rec, shipper_id)

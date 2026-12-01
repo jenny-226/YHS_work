@@ -1,18 +1,22 @@
 """실적 유효기간·만료 판정, 실적 조회·수정. 담당: YHS [개선] A2-2
 
-정밀검사 실적 유효기간: 승인일 + 5년, 그날까지 사용 가능
+정밀검사 실적 유효기간: 판정일자 + 5년, 그날까지 사용 가능
 (SAMC 실무 규칙, 기존 도구 MAINTENANCE.md 8장 2026-11-05 확정)
 근거 법령: 수입식품안전관리 특별법 시행규칙 — 해당 조항 최신본 확인 필요
 연수는 설정값(RECORD_VALID_YEARS)을 쓴다. 만료 실적은 지우지 않고 status=만료로 남긴다(RULES 11-8).
+판정일자(approved_on, 유니패스 inscQuanDtrmDt)만 만료 기준이다. 접수일자(applied_on, rqstDt)는 표시만 한다(HS 요청 12/01).
+화면·판단에 내보내는 approved_on은 approval/에서 검증을 통과한 값(UNIPASS·PDF·MANUAL)뿐이다. 없으면 비우고
+만료일도 비운다(= 확인 필요). 서류에서 읽은 옛 승인일(신고수리일 등)은 저장만 두고 계산에 쓰지 않는다.
 
 공개 함수(다른 영역은 이것만): parse_record_cell, format_record_cell, expires_on, is_expired,
-record_status, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy,
+record_status, approval_state, list_records, get_record, update_record, valid_records, is_dummy, record_is_dummy,
 missing_fields, from_drive, product_from_drive (탭 2 화면은 드라이브 자료만 보인다)
 """
 
 import re
 from datetime import date
 
+from app.a2_registry.approval import store as approval_store
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.schema.history import HistoryRow
@@ -66,6 +70,7 @@ def format_record_cell(record_no: str, approved_on: str | None) -> str:
 
 
 def expires_on(approved_on: date, years: int | None = None) -> date:
+    """만료일 = 판정일자 + N년(설정값). 2월 29일이면 2월 28일."""
     y = years if years is not None else get_settings().record_valid_years
     try:
         return approved_on.replace(year=approved_on.year + y)
@@ -79,7 +84,8 @@ def is_expired(approved_on: date, today: date | None = None, years: int | None =
 
 
 def record_status(rec: Record, today: date | None = None) -> RecordStatus:
-    """승인일이 없으면 '유효'(승인일 확인 필요는 memo로). 만료 임박 = 가장 이른 알림 단계 안."""
+    """판정일자가 없으면 '유효'(core RecordStatus에 '확인 필요'가 없어 화면은 approval_state로 보인다).
+    만료 임박 = 가장 이른 알림 단계(90일) 안."""
     approved = to_date(rec.approved_on)
     if not approved:
         return "유효"
@@ -92,10 +98,24 @@ def record_status(rec: Record, today: date | None = None) -> RecordStatus:
 
 
 def refresh(rec: Record, today: date | None = None) -> Record:
+    """화면·판단용 사본: approved_on = 검증된 판정일자(없으면 None), 만료일·상태 계산. 저장 값은 바꾸지 않는다."""
+    rec = rec.model_copy(deep=True)
+    rec.approved_on = approval_store.verified_date(rec.record_no)
+    info = approval_store.get(rec.record_no)
+    if info and info.applied_on:
+        rec.applied_on = info.applied_on  # 접수일자(rqstDt). 표시만
     approved = to_date(rec.approved_on)
     rec.expires_on = expires_on(approved).isoformat() if approved else None
     rec.status = record_status(rec, today)
     return rec
+
+
+def approval_state(rec: Record) -> str:
+    """화면 상태: 판정일자가 확인되면 유효·만료 임박·만료, 아니면 '판정 전'·'확인 필요'."""
+    if rec.approved_on:
+        return rec.status
+    info = approval_store.get(rec.record_no)
+    return "판정 전" if info and info.state == "판정 전" else "확인 필요"
 
 
 def list_records(
@@ -158,7 +178,7 @@ def missing_fields(rec: Record) -> list[str]:
     if not rec.materials:
         out.append("재질")
     if not rec.approved_on:
-        out.append("승인일")
+        out.append("판정일자")
     return out
 
 
@@ -196,16 +216,18 @@ def update_record(record_no: str, changes: dict) -> Record:
         changes["materials"] = sorted(
             {str(m).strip() for m in changes["materials"] or [] if str(m).strip()}
         )
+    if "approved_on" in changes:
+        # 담당자가 판정일자를 직접 입력(MANUAL). 재조회해도 덮어쓰지 않는다. 5년 계산은 프로그램이 한다
+        approval_store.mark_manual(record_no, changes["approved_on"])
     rec = rec.model_copy(update=changes)
-    rec = refresh(rec)
     store.save_record(rec, sid)
-    return rec
+    return refresh(rec)
 
 
 def save(rec: Record, shipper_id: str) -> Record:
-    rec = refresh(rec)
+    rec.expires_on = None  # 만료일은 저장하지 않고 조회 때 검증된 판정일자로 계산한다
     store.save_record(rec, shipper_id)
-    return rec
+    return refresh(rec)
 
 
 def attach_uses(recs: list[Record], rows: list[HistoryRow]) -> list[Record]:
