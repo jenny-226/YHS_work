@@ -18,6 +18,7 @@ class FactoryCode(BaseModel):
     registered_on: str | None = None  # 정한 등록일 YYYY-MM-DD
     expires_on: str | None = None  # 정한 만료일 YYYY-MM-DD. 모르면 None → "확인 필요"
     expires_source: ExpiresSource = ""
+    registered_field: str = ""  # 추정일 때 등록일로 쓴 식약처 응답 칸 이름(근거)
     estimated: bool = False  # 등록일 + 설정 년수로 계산한 값(연장한 공장이면 틀릴 수 있음)
     days_left: int | None = None
     status: FactoryStatus = "확인 필요"

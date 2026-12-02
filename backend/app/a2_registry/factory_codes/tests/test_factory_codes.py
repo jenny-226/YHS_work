@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from app.a2_registry.factory_codes import mfds_lookup
+from app.a2_registry.factory_codes import impfood_lookup, mfds_lookup
 from app.a2_registry.factory_codes.service import (
     add_years,
     canceled_reason,
@@ -16,6 +16,13 @@ from app.a2_registry.factory_codes.service import (
 STAGES = [90, 30]
 TODAY = date(2026, 12, 1)
 CODE = "ZZ000000001"
+
+
+@pytest.fixture(autouse=True)
+def no_site(monkeypatch):
+    """수입식품정보마루에 실제로 접속하지 않는다(기본: 조회 결과 없음)."""
+    monkeypatch.setattr(impfood_lookup, "fetch_html", lambda code: "")
+    monkeypatch.setattr(impfood_lookup, "REQUEST_GAP_SEC", 0)
 
 
 @pytest.fixture()
@@ -285,3 +292,105 @@ def test_only_drive_data_listed(db, api):
         },
     )
     assert [f.code for f in service.list_factories(today=TODAY)] == [CODE]
+
+
+# ── 식약처 응답 칸(YHS 실습 코드 12/02 이식) ──
+def test_items_shapes_and_upper_keys():
+    from app.a2_registry.factory_codes.mfds_lookup import _items
+
+    assert _items({"items": {"item": {"a": 1}}}) == [{"A": 1}]
+    assert _items({"items": {"item": [{"a": 1}, {"a": 2}]}}) == [{"A": 1}, {"A": 2}]
+    assert _items({"items": [{"item": {"octr_mnft_bssh_cd": CODE}}, {"B": 2}]}) == [
+        {"OCTR_MNFT_BSSH_CD": CODE},
+        {"B": 2},
+    ]
+    assert _items({"items": ""}) == []
+    assert _items({}) == []
+
+
+def test_api_cert_and_start_dates_not_used():
+    """API의 시작일·인증일 칸은 공장 등록일이 아니라 쓰지 않는다 → 확인 필요."""
+    item = {
+        "MARN_BGNG_DT": "20240229",
+        "CERT_INST_CERT_DT": "20200101",
+        "CERT_INST_EXPRN_DT": "20271231",
+    }
+    assert resolve_dates(item, None, None, 2) == (None, None, "", False)
+
+
+# ── 수입식품정보마루 조회 화면(YHS 실습 코드 lookup_bssh.py 12/02 이식) ──
+def _site_html(*rows: tuple[str, str, str, str]) -> str:
+    """가상 조회 화면. 같은 표가 두 번 나오는 경우(반응형)도 흉내 낸다."""
+    tds = "".join(
+        f'<td><strong class="td-title">번호</strong>{i + 1}</td>'
+        f'<td><strong class="td-title">업소코드</strong> {c} </td>'
+        f'<td><strong class="td-title">업소명</strong>{n}</td>'
+        f'<td><strong class="td-title">등록(승인)일</strong>{r}</td>'
+        f'<td><strong class="td-title">만료일</strong>{e}</td>'
+        for i, (c, n, r, e) in enumerate(rows)
+    )
+    table = f'<table><tbody class="tb_left"><tr>{tds}</tr></tbody></table>'
+    return f"<html><body>{table}{table}</body></html>"
+
+
+def test_site_parse_and_pick():
+    html = _site_html(
+        (CODE, "TEST FACTORY", "2024-02-29", "2026-02-28"),
+        ("ZZ000000002", "OTHER", "2023-01-01", "2025-01-01"),
+    )
+    recs = impfood_lookup.parse_html(html)
+    assert len(recs) == 2  # 같은 표 두 번 → 중복 제거
+    got = impfood_lookup.pick(recs, CODE.lower())
+    assert got and got["등록(승인)일"] == "2024-02-29" and got["만료일"] == "2026-02-28"
+    assert impfood_lookup.pick(recs, "ZZ000000009") is None
+    assert impfood_lookup.parse_html("<html>점검 중</html>") == []
+
+
+def test_site_dates_are_official():
+    from app.a2_registry.factory_codes.service import merge_item
+
+    site = {
+        "업소코드": CODE,
+        "업소명": "TEST FACTORY",
+        "등록(승인)일": "2024-02-29",
+        "만료일": "2026-02-28",
+    }
+    item = merge_item({"DSCTN_YN": "N"}, site)
+    assert resolve_dates(item, None, None, 2) == (
+        date(2024, 2, 29),
+        date(2026, 2, 28),
+        "식약처",
+        False,
+    )
+    assert item[mfds_lookup.FIELD_NAME] == "TEST FACTORY"
+    assert merge_item(None, None) is None
+    # 화면에 등록일만 있으면 등록일 + 2년(추정)
+    only_reg = merge_item(None, {"업소코드": CODE, "등록(승인)일": "2025.01.10"})
+    assert resolve_dates(only_reg, None, None, 2)[1:] == (date(2027, 1, 10), "추정", True)
+
+
+def test_refresh_uses_site_without_api_key(db, monkeypatch):
+    from app.a2_registry.factory_codes import service
+
+    monkeypatch.setattr(
+        impfood_lookup,
+        "fetch_html",
+        lambda code: _site_html((CODE, "T", "2025-01-01", "2027-01-01")),
+    )
+    monkeypatch.setattr(mfds_lookup, "REGISTERED_FIELDS", (impfood_lookup.LABEL_REGISTERED,))
+    monkeypatch.setattr(mfds_lookup, "EXPIRES_FIELDS", (impfood_lookup.LABEL_EXPIRES,))
+    out = service.refresh_lookups(force=True)
+    assert out["found"] >= 1 and "MFDS_OVERSEAS_MAKER_API_KEY" in out["error"]
+    looked, item = service.cached_item(CODE)
+    assert looked and resolve_dates(item, None, None, 2)[1:3] == (date(2027, 1, 1), "식약처")
+
+
+def test_manual_beats_estimate(fields):
+    item = {"TEST_REG_DT": "20250101"}
+    assert resolve_dates(item, None, date(2029, 6, 1), 2) == (
+        date(2025, 1, 1),
+        date(2029, 6, 1),
+        "담당자 입력",
+        False,
+    )
+    assert resolve_dates(item, date(2026, 1, 1), None, 2)[1:3] == (date(2028, 1, 1), "담당자 입력")

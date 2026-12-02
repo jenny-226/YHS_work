@@ -6,10 +6,12 @@
    더미·드라이브 밖 자료(화면 올리기만 한 것, 예전 적재본)의 코드는 목록에 나오지 않는다(HS 요청 12/01).
    **수입신고서 수리일자는 쓰지 않는다**(공장 만료일과 관계없음).
 ② 업소코드 = 영문 2자 + 숫자 9자리(대문자). 코드마다 공장명·주소·그 코드를 쓴 모델. 같은 코드는 한 줄.
-③ mfds_lookup.lookup(이진 탐색, 하루 캐시). 화면 목록은 캐시만 보고, 조회는 refresh_lookups(시작 시·새로고침)에서.
+③ impfood_lookup.lookup(수입식품정보마루 조회 화면: 등록(승인)일·만료일) + mfds_lookup.lookup(공공데이터포털 API:
+   이진 탐색, 시설 취소·취하). 둘 다 하루 캐시. 화면 목록은 캐시만 보고, 조회는 refresh_lookups(시작 시·새로고침)에서.
 ④ 등록일·만료일: 위에서부터 처음 있는 값 + 출처(DATE_ORDER).
-   1 식약처: API 만료일 칸 그대로  2 추정: API 등록일 + FACTORY_CODE_VALID_YEARS(기본 2)
-   3 담당자 입력(다시 조회해도 덮어쓰지 않음)  4 없음 → 만료일 비우고 "확인 필요"(짐작하지 않음)
+   1 식약처: 수입식품정보마루 화면의 만료일 그대로  2 담당자 입력(다시 조회해도 덮어쓰지 않음)
+   3 추정: 화면에 등록(승인)일만 있을 때 등록일 + FACTORY_CODE_VALID_YEARS(기본 2)
+   4 없음 → 만료일 비우고 "확인 필요"(짐작하지 않음)
    근거: 수입식품안전관리 특별법 시행규칙(해외제조업소 등록 유효기간) — 최신본 확인 필요.
 상태(위에서부터 처음 맞는 것): 취소(시설 취소일 있음·등록 취하 Y) → 만료(만료일 < 오늘, 당일까지 유효)
    → 만료 임박(남은 날 ≤ 가장 이른 알림 단계, 기본 90) → 확인 필요(만료일 없음) → 유효(9999-12-31 포함).
@@ -24,7 +26,7 @@ list_factories, update_manual, refresh_lookups
 import re
 from datetime import date
 
-from app.a2_registry.factory_codes import mfds_lookup
+from app.a2_registry.factory_codes import impfood_lookup, mfds_lookup
 from app.a2_registry.factory_codes.models import ExpiresSource, FactoryCode, FactoryStatus
 from app.a2_registry.records.service import (
     from_drive,
@@ -72,17 +74,18 @@ def resolve_dates(
     manual_expires: date | None,
     years: int,
 ) -> tuple[date | None, date | None, ExpiresSource, bool]:
-    """(등록일, 만료일, 출처, 추정 여부). 위에서부터 처음 있는 값. 순수 함수."""
+    """(등록일, 만료일, 출처, 추정 여부). 위에서부터 처음 있는 값. 순수 함수.
+    담당자 입력은 API 등록일 + 년수(추정)보다 앞선다(AGENTS 0-5: 확정 값 우선, 연장한 공장 고치기)."""
     api_reg = _first_date(item, mfds_lookup.REGISTERED_FIELDS)
     api_exp = _first_date(item, mfds_lookup.EXPIRES_FIELDS)
     if api_exp:
         return api_reg, api_exp, "식약처", False
-    if api_reg:
-        return api_reg, add_years(api_reg, years), "추정", True
     if manual_expires:
-        return manual_registered, manual_expires, "담당자 입력", False
+        return manual_registered or api_reg, manual_expires, "담당자 입력", False
     if manual_registered:  # 담당자가 등록일만 넣음 → 등록일 + 년수(화면에 '추정'도 같이)
         return manual_registered, add_years(manual_registered, years), "담당자 입력", True
+    if api_reg:
+        return api_reg, add_years(api_reg, years), "추정", True
     return None, None, "", False
 
 
@@ -185,6 +188,27 @@ def _sent_dates(code: str, expires_on: str | None) -> dict[str, str]:
     }
 
 
+def merge_item(api_item: dict | None, site_item: dict | None) -> dict | None:
+    """API 항목 + 수입식품정보마루 화면의 등록(승인)일·만료일·업소명을 한 항목으로. 둘 다 없으면 None. 순수 함수."""
+    if not api_item and not site_item:
+        return None
+    out = dict(api_item or {})
+    site = site_item or {}
+    for label in (impfood_lookup.LABEL_REGISTERED, impfood_lookup.LABEL_EXPIRES):
+        if site.get(label):
+            out[label] = site[label]
+    if site and not out.get(mfds_lookup.FIELD_NAME):
+        out[mfds_lookup.FIELD_NAME] = site.get(impfood_lookup.LABEL_NAME, "")
+    return out
+
+
+def cached_item(code: str) -> tuple[bool, dict | None]:
+    """(조회한 적 있음, 합친 항목). 캐시만 본다(네트워크 안 씀)."""
+    api_seen, api_item = mfds_lookup.cached(code)
+    site_seen, site_item = impfood_lookup.cached(code)
+    return api_seen or site_seen, merge_item(api_item, site_item)
+
+
 def build(row: dict, item: dict | None, looked_up: bool, today: date) -> FactoryCode:
     s = get_settings()
     man_reg = to_date(row.get("registered_on"))
@@ -206,6 +230,7 @@ def build(row: dict, item: dict | None, looked_up: bool, today: date) -> Factory
         registered_on=reg.isoformat() if reg else None,
         expires_on=exp.isoformat() if exp else None,
         expires_source=src,
+        registered_field=mfds_lookup.registered_field(item) if src == "추정" else "",
         estimated=est,
         days_left=days,
         status=status,
@@ -225,7 +250,7 @@ def list_factories(within_days: int | None = None, today: date | None = None) ->
     for row in _rows().values():
         if is_dummy(row.get("name"), row.get("address")) or row.get("source") == "samples(가상)":
             continue
-        looked_up, item = mfds_lookup.cached(row["code"])
+        looked_up, item = cached_item(row["code"])
         out.append(build(row, item, looked_up, today))
     if within_days is not None:
         out = [
@@ -242,20 +267,27 @@ def list_factories(within_days: int | None = None, today: date | None = None) ->
 
 
 def refresh_lookups(force: bool = False) -> dict:
-    """모든 코드를 식약처에서 찾는다(하루 캐시, force면 다시). 키 없음 등 같은 오류면 바로 멈춘다."""
+    """모든 코드를 식약처에서 찾는다(하루 캐시, force면 다시). 조회처 2곳(수입식품정보마루 화면: 등록·만료일,
+    공공데이터포털 API: 취소·취하)은 따로 돈다. 한 곳이 키 없음 등으로 실패하면 그곳만 멈추고, 둘 다 실패하면 끝낸다."""
     codes = sorted(_rows())
     found = missing = 0
-    error = ""
+    errors = {"site": "", "api": ""}
     for code in codes:
-        try:
-            item = mfds_lookup.lookup(code, force)
-        except MfdsError as e:
-            error = str(e)
+        hit = False
+        for where, fn in (("site", impfood_lookup.lookup), ("api", mfds_lookup.lookup)):
+            if errors[where]:
+                continue
+            try:
+                hit = bool(fn(code, force)) or hit
+            except MfdsError as e:
+                errors[where] = str(e)
+        if errors["site"] and errors["api"]:
             break
-        if item:
+        if hit:
             found += 1
         else:
             missing += 1
+    error = " · ".join(e for e in errors.values() if e)
     _last_lookup.update(error=error, at=date.today().isoformat())
     return {"codes": len(codes), "found": found, "missing": missing, "error": error}
 
@@ -281,7 +313,7 @@ def update_manual(code: str, changes: dict, today: date | None = None) -> Factor
         row[key] = d.isoformat() if d else None
     if row.get("registered_on") or row.get("expires_on"):
         row["source"] = MANUAL_SOURCE
-    looked_up, item = mfds_lookup.cached(code)
+    looked_up, item = cached_item(code)
     model = build(row, item, looked_up, today or date.today())
     store.save_factory(
         {**{k: v for k, v in row.items() if not k.startswith("_")}, "status": model.status}

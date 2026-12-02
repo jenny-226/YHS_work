@@ -17,6 +17,8 @@ from collections.abc import Callable
 
 import httpx
 
+from app.a2_registry.factory_codes import impfood_lookup
+from app.a2_registry.records.service import to_date
 from app.core.config import get_settings
 from app.core.mfds import BASE_URL, MAKER_PATH, MfdsError
 from app.core.storage import work_db_more as store
@@ -28,8 +30,12 @@ FIELD_ADDR = "OCTR_MNFT_BSSH_ADDR"  # 주소
 FIELD_CANCELED = "FCLT_RTRCN_DT"  # 시설 취소일(값 있으면 취소)
 FIELD_WITHDRAWN = "DSCTN_YN"  # 등록 취하 Y/N
 # ── 날짜 칸: 칸 이름 확인 도구 결과로 정한다(앞에서부터 처음 값이 있는 칸을 쓴다) ──
-REGISTERED_FIELDS: tuple[str, ...] = ()  # 등록일 칸 후보
-EXPIRES_FIELDS: tuple[str, ...] = ()  # 만료일(유효기간 종료일) 칸 후보
+# 공공데이터포털 API 응답에는 등록일·만료일 칸이 없다(12/02 API 소개 페이지 항목명 확인. 한글 항목명으로 맞춰 보면
+# FOOD_SLDT_BGNG_DT=식품유통시작일시, MARN_BGNG_DT=수산시작일시, CERT_INST_*=인증기관 인증·만료일시 — 공장 등록 날짜가
+# 아니다). 그래서 수입식품정보마루 조회 화면
+# (impfood_lookup)의 '등록(승인)일'·'만료일'을 service가 항목에 합쳐 넣고, 그 칸을 여기서 가리킨다.
+REGISTERED_FIELDS: tuple[str, ...] = (impfood_lookup.LABEL_REGISTERED,)
+EXPIRES_FIELDS: tuple[str, ...] = (impfood_lookup.LABEL_EXPIRES,)
 
 ROWS = 100  # API 최대
 CACHE_HOURS = 24
@@ -39,10 +45,36 @@ Page = tuple[list[dict], int]  # (항목 목록, 전체 건수)
 FetchPage = Callable[[int], Page]
 
 
+def _unwrap(entry: object) -> dict | None:
+    """{"item": {...}}처럼 한 겹 더 감싼 것을 벗기고 칸 이름을 대문자로 맞춘다."""
+    if isinstance(entry, dict) and set(entry) == {"item"} and isinstance(entry["item"], dict):
+        entry = entry["item"]
+    if not isinstance(entry, dict):
+        return None
+    return {str(k).upper(): v for k, v in entry.items()}
+
+
 def _items(body: dict) -> list[dict]:
-    items = body.get("items") or []
-    items = items if isinstance(items, list) else [items]
-    return [i.get("item", i) if isinstance(i, dict) else {} for i in items]
+    """items가 어떤 모양이든 항목 목록으로. 순수 함수.
+    {"item": {...}} · {"item": [...]} · [{"item": {...}}, ...] · [{...}, ...] · "" · None"""
+    items = body.get("items")
+    if not items:
+        return []
+    if isinstance(items, dict):
+        items = items.get("item") or []
+        if isinstance(items, dict):
+            items = [items]
+    if not isinstance(items, list):
+        return []
+    return [x for x in (_unwrap(e) for e in items) if x]
+
+
+def registered_field(item: dict | None) -> str:
+    """등록일로 쓴 칸 이름(REGISTERED_FIELDS 중 처음 날짜가 있는 칸). 없으면 ''. 근거 표시용."""
+    for f in REGISTERED_FIELDS:
+        if to_date(str((item or {}).get(f) or "")):
+            return f
+    return ""
 
 
 def fetch_page(page_no: int, rows: int = ROWS) -> Page:
