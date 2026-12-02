@@ -1,5 +1,7 @@
-"""유니패스 조회: 검사검역내역(API004)·화물통관진행정보. 담당: YHS [개선] A2-2
+"""유니패스 조회: 검사검역내역(API004). 담당: YHS [개선] A2-2
 
+요청: crkyCn(인증키), inscQuanItt=11(식약처), ntfcNo(통지번호), dgcnt=01(차수)
+응답: rqstDt 접수일자(기록만) · inscQuanDtrmDt 판정일자(만료 기준) · inscQuanPsxaYn 합격 여부
 core/unipass/client.py와 같은 주소·파라미터를 쓰되, 통지번호 찾기에 필요한 구분을 더한다.
 - 통신 실패(NetError)·인증 오류(AuthError)를 '못 찾음'과 나눈다. 둘 다 '못 찾음'으로 기록하지 않는다.
 - 인증키는 로그·오류 글에서 가린다(crkyCn=***).
@@ -9,7 +11,6 @@ core/unipass/client.py와 같은 주소·파라미터를 쓰되, 통지번호 �
 
 import re
 import xml.etree.ElementTree as ET
-from datetime import date
 
 import httpx
 from pydantic import BaseModel
@@ -17,7 +18,7 @@ from pydantic import Field as PField
 
 from app.a2_registry.approval import rules
 from app.core.config import get_settings
-from app.core.unipass.client import CARGO_URL, INSPECTION_URL, MFDS_AGENCY
+from app.core.unipass.client import INSPECTION_URL, MFDS_AGENCY
 
 MAX_DEGREE = 200  # 차수 상한
 AUTH_RE = re.compile(r"인증|crky|키")
@@ -57,11 +58,6 @@ def mask(text: str, key: str = "") -> str:
 def live_ready() -> bool:
     s = get_settings()
     return s.unipass_mode == "live" and bool(s.unipass_inspection_api_key)
-
-
-def cargo_ready() -> bool:
-    s = get_settings()
-    return s.unipass_mode == "live" and bool(s.unipass_cargo_api_key)
 
 
 def _fetch(url: str, params: dict, key: str) -> ET.Element:
@@ -153,30 +149,3 @@ def fetch_inspection(notice_no: str) -> Inspection | None:
             if m not in out.models:
                 out.models.append(m)
     return out
-
-
-def cargo_texts(bl_no: str = "", cargo_no: str = "") -> list[str]:
-    """화물통관진행정보의 처리 이벤트마다 모든 칸 글자를 한 줄로(통지번호 찾기용).
-    화물관리번호가 있으면 그것으로, 없으면 B/L(House → Master, 최근 3개년)."""
-    s = get_settings()
-    key = s.unipass_cargo_api_key
-    queries: list[dict] = []
-    if cargo_no:
-        queries.append({"cargMtNo": cargo_no})
-    if bl_no:
-        year = date.today().year
-        for y in (year, year - 1, year - 2):
-            for field in ("hblNo", "mblNo"):
-                queries.append({field: bl_no, "blYy": str(y)})
-    for q in queries:
-        root = _fetch(CARGO_URL, {"crkyCn": key, **q}, key)
-        if _count(root) <= 0:
-            continue
-        msg = (root.findtext(".//ntceInfo") or "").strip()
-        if msg.startswith("[N00]"):  # 여러 건 → 대표 화물관리번호로 다시
-            first = root.findtext(".//cargMtNo")
-            if first:
-                root = _fetch(CARGO_URL, {"crkyCn": key, "cargMtNo": first}, key)
-        events = root.findall(".//cargCsclPrgsInfoDtlQryVo")
-        return [" ".join((ch.text or "").strip() for ch in ev) for ev in events]
-    return []

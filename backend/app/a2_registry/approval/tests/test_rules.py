@@ -18,11 +18,6 @@ def test_notice_format_year_and_tail():
     assert not rules.valid_receipt("20231234567")
 
 
-def test_find_notice_in_cargo_text():
-    text = "식품검사 통지 2CE2023712345678 / 다른 건 2CE2023799999999"
-    assert rules.find_notices_in_text(text, RECEIPT) == ["2CE2023712345678"]
-
-
 def test_known_guesses_use_prefix_order_then_digits():
     got = rules.known_guesses(RECEIPT, ["2BD", "2BB"])
     assert got[0] == "2BD2023112345678"
@@ -55,12 +50,12 @@ def test_add_years_feb29():
     assert rules.add_years(date(2024, 2, 29), 5) == date(2029, 2, 28)
 
 
-def test_verify_ok_pending_and_checks():
+def test_verify_ok_no_decision_and_checks():
     today = date(2026, 12, 1)
     ok = rules.verify(RECEIPT, "2BB2023112345678", "2023-04-10", "2023-04-25", "Y", today=today)
     assert ok[0] == rules.OK and not ok[1]
     pend = rules.verify(RECEIPT, "2BB2023112345678", "2023-04-10", "", "", today=today)
-    assert pend[0] == rules.PENDING
+    assert pend[0] == rules.CHECK and pend[1] == [rules.NO_DECISION]  # 판정일자 없음 = 확인 필요
     bad = rules.verify(RECEIPT, "2BB2023112345678", "2023-05-01", "2023-04-25", "N", today=today)
     assert bad[0] == rules.CHECK and len(bad[1]) == 2  # 판정 < 접수, 불합격
     future = rules.verify(RECEIPT, "2BB2023112345678", "", "2027-01-01", "Y", today=today)

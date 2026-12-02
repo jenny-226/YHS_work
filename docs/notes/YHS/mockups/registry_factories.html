@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>시안 · 실적 현황 (해외제조업소 코드)</title>
+<link rel="stylesheet" href="mock.css"></head>
+<body>
+<div class="frame"><div class="panel">
+<header>
+  <div class="burger">☰</div>
+  <a class="brand"><i>✓</i>기구·용기·포장 검역 신고 관리</a>
+  <nav class="tabs">
+    <a>홈</a><a>1. 기업 설정</a><a class="on">2. 서류 등록·만료 알림</a><a>3. 검역 리스트</a>
+    <a>4. 재질·실적 판단</a><a>5. 품목사항 엑셀</a><a>6. 연결 설정</a>
+  </nav>
+  <div class="user"><b>관</b>관리자</div>
+</header>
+<div class="body">
+  <aside>
+    <div class="t">2. 서류 등록·만료 알림</div>
+    <div class="sh">작업 화주<strong>전체 (A사 · B사)</strong></div>
+    <nav>
+      <a class="on"><span>▤</span>실적 현황</a>
+    </nav>
+    <div class="lab">담당 YHS</div>
+    <div class="conn"><div>전체 연결</div><div class="bar"><i style="width:83%"></i></div><small>5 / 6 연결됨</small></div>
+  </aside>
+
+  <main>
+    <div class="ph">
+      <div><h1>실적 현황</h1><p>구글 드라이브 공유본의 수입신고서·시험성적서에 적힌 해외제조업소 코드를 식약처에서 조회해 등록일·만료일을 보입니다.</p></div>
+      <div class="right"><span class="chip ok">구글 드라이브 연결됨 · 식약처 조회 12.02 12:08</span><span class="btn">식약처 다시 조회</span></div>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">
+      <div class="seg"><a>정밀검사 실적</a><a class="on">해외제조업소 코드</a></div>
+      <div class="flow">만료일 = 등록(갱신)일 + 2년 · 알림 90·30일 전 · 화주별로 따로 셈</div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="l">전체 코드</div><div class="n" style="color:#3a9be8">11</div><div class="s">A사 6 · B사 5 (같은 코드도 화주별 1줄)</div></div>
+      <div class="stat"><div class="l">유효</div><div class="n">7</div></div>
+      <div class="stat"><div class="l">만료 임박 (3개월 이하)</div><div class="n" style="color:#e0731f">2</div><div class="s">1개월 이하 1</div></div>
+      <div class="stat"><div class="l">만료</div><div class="n" style="color:#9aa5b5">1</div></div>
+      <div class="stat"><div class="l">확인 필요</div><div class="n" style="color:#7357d6">1</div><div class="s">등록일 근거 없음</div></div>
+    </div>
+
+    <div class="card">
+      <div class="filters" style="margin-top:0">
+        <span class="in sel">전체 화주</span><span class="in">업소 코드·이름</span><span class="in sel">전체 상태</span>
+      </div>
+      <table>
+        <tr><th>화주</th><th>해외제조업소 코드</th><th>업소 이름 · 주소</th><th>등록(갱신)일</th><th>만료일</th><th>남은 날</th><th>이 코드를 쓰는 모델</th><th>상태</th></tr>
+        <tr class="hl"><td>B사</td><td class="mono">CN0000000B2</td><td>제조업소 다<span class="sub">중국 ○○성 ○○시</span></td><td class="mono">2024.12.28</td><td class="mono">2026.12.27</td><td class="dd r">D-25</td><td>B-GL10, B-GL12</td><td><span class="st w">만료 임박</span></td></tr>
+        <tr><td>A사</td><td class="mono">CN0000000A2</td><td>제조업소 나<span class="sub">중국 ○○성 ○○시</span></td><td class="mono">2025.02.10</td><td class="mono">2027.02.09</td><td class="dd">D-69</td><td>A-PN30</td><td><span class="st w">만료 임박</span></td></tr>
+        <tr><td>A사</td><td class="mono">CN0000000A1</td><td>제조업소 가<span class="sub">중국 ○○성 ○○시</span></td><td class="mono">2025.08.04</td><td class="mono">2027.08.03</td><td class="mono">D-244</td><td>A-RC100, A-RC200</td><td><span class="st v">유효</span></td></tr>
+        <tr><td>B사</td><td class="mono">CN0000000B4</td><td>제조업소 라<span class="sub">중국 ○○성 ○○시</span></td><td class="mono">2025.06.17</td><td class="mono">2027.06.16</td><td class="mono">D-196</td><td>B-BW05</td><td><span class="st v">유효</span></td></tr>
+        <tr><td>A사</td><td class="mono">CN0000000A5</td><td>제조업소 마<span class="sub">—</span></td><td class="mono">—</td><td class="mono">—</td><td>—</td><td>A-KT01</td><td><span class="st c">확인 필요</span><span class="sub why">식약처 조회 결과 없음 · 등록일 입력 필요</span></td></tr>
+        <tr class="exp"><td>B사</td><td class="mono no">CN0000000B9</td><td>제조업소 바<span class="sub">중국 ○○성 ○○시</span></td><td class="mono">2022.04.01</td><td class="mono">2024.03.31</td><td>—</td><td>—</td><td><span class="st x">만료</span></td></tr>
+      </table>
+      <div class="note">날짜가 없는 코드는 ‘확인 필요’로만 세고 만료 임박에 넣지 않습니다. 같은 코드를 두 화주가 쓰면 화주별 원본 서류 기준으로 따로 보입니다.</div>
+    </div>
+  </main>
+</div>
+</div></div>
+<div class="mark">시안 · 예시 값 (실제 자료 아님)</div>
+</body></html>

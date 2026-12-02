@@ -3,19 +3,25 @@
 흐름: 검사성적서 → 접수번호(실적번호, 숫자 12자리) → 통지번호 → 유니패스 검사검역내역(API004)
       → 판정일자 → 검증 → 만료일(records/service.py: 판정일자 + 5년, 설정값) → 알림(alerts/service.py)
 
-통지번호 찾기(A → B → C, 찾으면 멈춤). 찾은 통지번호는 실적번호별로 저장하고 다시 찾지 않는다.
-  A. 검역이력: 실적접수번호 칸이 이 번호인 승인된 행의 승인번호(형식·연도·뒤 8자리 일치) — 조회 없음
-  B. 화물통관진행정보(UNIPASS_CARGO_API_KEY, 선택): 같은 실적번호를 쓴 행의 화물관리번호·B/L로 조회,
-     식품 검사 이벤트에서 뒤 8자리가 같은 통지번호. 키가 없으면 건너뜀
-  C. 맞혀 보기: 저장해 둔 앞 3글자(많이 나온 순) × 숫자 0~9 → 둘째 B,C,A,D,E,F,G … 순서. 차수 01 tCnt>0이면 정답.
+통지번호 찾기(A → B, 찾으면 멈춤, HS 요청 12/02). 찾은 통지번호는 실적번호별로 저장하고 다시 찾지 않는다.
+  형식: "2" + 글자 + 글자 + 접수번호 앞 4자리 + 숫자 + 접수번호 뒤 8자리(rules.notice_matches)
+  A. 검역이력 표: 구글 시트(SPREADSHEET_ID)의 화주 탭에서 실적접수번호 칸이 이 번호인 행의 승인번호 중
+     연도·뒤 8자리가 접수번호와 같은 것(+ 프로그램 검역이력 행도 같은 규칙) — 유니패스 조회 없음.
+     시트가 설정되지 않았거나 구글 로그인 전이면 건너뛰고 경고만 남긴다.
+  B. 맞혀 보기: 모르는 3자리(글자·글자·숫자)를 바꿔 가며 검사검역내역 조회, 차수 01 tCnt>0이면 정답.
+     전에 찾은 앞 3글자(많이 나온 순) × 숫자 0~9부터 → 둘째 B,C,A,D,E,F,G … 순서.
      한 번 실행에 MAX_GUESS_PER_RUN번까지 부르고 위치를 저장해 다음 실행에 이어 본다.
-  C까지 끝내 못 찾으면 그날을 miss_on으로 남기고 MISS_RETRY_DAYS일 동안 다시 찾지 않는다.
-  통신·인증 오류는 '못 찾음'으로 기록하지 않는다. C 도중 통신 실패면 바로 멈추고 다음 실행에서 다시 한다.
+  B까지 끝내 못 찾으면 그날을 miss_on으로 남기고 MISS_RETRY_DAYS일 동안 다시 찾지 않는다.
+  통신·인증 오류는 '못 찾음'으로 기록하지 않는다. B 도중 통신 실패면 바로 멈추고 다음 실행에서 다시 한다.
+
+검증(rules.verify): 판정일자 없음 · 판정일자 < 접수일자 · 불합격이면 '확인 필요'(만료일 비움).
+만료일 = 판정일자 + 5년(RECORD_VALID_YEARS). 접수일자(rqstDt)로는 계산하지 않는다.
 
 판정일자 출처 우선순위: UNIPASS(API004) > PDF(원본 성적서 '판정일자' 라벨) > MANUAL(담당자 입력, 재조회해도 유지)
   > 없음 = '확인 필요'. 사용자는 날짜만 넣고 5년 계산은 늘 프로그램이 한다.
 """
 
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -24,23 +30,29 @@ from app.a2_registry.approval import pdf_date, rules
 from app.a2_registry.approval import store as astore
 from app.a2_registry.approval import unipass_api as api
 from app.a2_registry.approval.store import ApprovalInfo
+from app.a2_registry.drive_sync.service import shipper_folder_names
 from app.a2_registry.records import service as records
 from app.core.config import get_settings
-from app.core.schema.history import C_APPROVAL, C_BL, C_CARGO, C_RECORD, HistoryRow
+from app.core.errors import AppError
+from app.core.schema.history import C_APPROVAL, C_RECORD, HistoryRow
 from app.core.schema.record import Record
+from app.core.storage import sheets
 from app.core.storage import work_db_more as store
 
 MISS_RETRY_DAYS = 7  # 끝까지 못 찾은 실적은 7일 동안 다시 찾지 않는다(HS 요청 12/01)
 MAX_GUESS_PER_RUN = 300  # 맞혀 보기 한 번 실행 상한(넘으면 위치 저장 후 다음 실행에 이어서)
-FOOD_WORDS = ("식품", "식약", "검사", "검역")
+SHEET_CACHE_SEC = 600  # 검역이력 시트는 10분 동안 다시 읽지 않는다(실적마다 시트 전체를 읽지 않게)
+HEADER_SCAN_ROWS = 10  # 머리글 줄을 찾을 위쪽 줄 수
+_sheet_cache: dict[str, tuple[float, dict[str, list[str]], str]] = {}
 
 
 class Stop(Exception):
     """통신·인증 오류로 이번 실행을 멈춤(못 찾음 아님)."""
 
 
-def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+def _stamp(today: date) -> str:
+    """조회 시각. 날짜는 조회 기준일(today)로 둔다(_skip이 같은 날인지 today와 비교하므로)."""
+    return f"{today.isoformat()}T{datetime.now().strftime('%H:%M:%S')}"
 
 
 def rows_for(record_no: str, shipper_id: str) -> list[HistoryRow]:
@@ -54,39 +66,61 @@ def rows_for(record_no: str, shipper_id: str) -> list[HistoryRow]:
     return out
 
 
-def from_history(record_no: str, rows: list[HistoryRow]) -> str:
-    """A. 승인된 행의 승인번호가 이 접수번호의 통지번호 형식이면 그것."""
-    for r in rows:
-        cand = r.text(C_APPROVAL).strip().upper()
+def _norm(text: str) -> str:
+    return "".join((text or "").split())
+
+
+def approvals_from_table(table: list[list[str]]) -> dict[str, list[str]]:
+    """시트 탭 값(줄 목록) → {실적번호: [승인번호…]}. 머리글 줄은 위쪽 HEADER_SCAN_ROWS줄에서
+    실적접수번호·승인번호 칸 이름(core/schema/history 상수)으로 찾는다. 없으면 {}. 순수 함수."""
+    want_rec, want_appr = _norm(C_RECORD), _norm(C_APPROVAL)
+    heads = [[_norm(c) for c in row] for row in table[:HEADER_SCAN_ROWS]]
+    h = next((i for i, n in enumerate(heads) if want_rec in n and want_appr in n), -1)
+    if h < 0:
+        return {}
+    ri, ai = heads[h].index(want_rec), heads[h].index(want_appr)
+    out: dict[str, list[str]] = {}
+    for row in table[h + 1 :]:
+        rec_cell = row[ri] if ri < len(row) else ""
+        appr = (row[ai] if ai < len(row) else "").strip().upper()
+        no, _ = records.parse_record_cell(rec_cell)
+        if no and appr and appr not in out.setdefault(no, []):
+            out[no].append(appr)
+    return out
+
+
+def sheet_approvals(shipper_id: str) -> tuple[dict[str, list[str]], str]:
+    """검역이력 구글 시트(SPREADSHEET_ID)의 화주 탭 → ({실적번호: [승인번호…]}, 못 읽은 이유).
+    화주 탭 = 드라이브 화주 폴더 이름과 같은 가명(shipper_folder_names). 10분 캐시. 시트 값은 로그에 남기지 않는다."""
+    hit = _sheet_cache.get(shipper_id)
+    if hit and time.monotonic() - hit[0] < SHEET_CACHE_SEC:
+        return hit[1], hit[2]
+    out: dict[str, list[str]] = {}
+    why = ""
+    try:
+        names = sheets.tabs("history")
+        tab = next((n for n in shipper_folder_names(shipper_id) if n in names), "")
+        if tab:
+            out = approvals_from_table(sheets.read("history", f"'{tab}'!A1:AZ"))
+        else:
+            why = "검역이력 시트에 이 화주 탭이 없음"
+    except AppError as e:
+        why = f"검역이력 시트를 읽지 못함({e.message})"
+    _sheet_cache[shipper_id] = (time.monotonic(), out, why)
+    return out, why
+
+
+def from_history(record_no: str, rows: list[HistoryRow], sheet_values: list[str] = ()) -> str:
+    """A. 검역이력의 승인번호 중 이 접수번호와 연도·뒤 8자리가 같은 통지번호. 시트 값을 먼저 본다."""
+    for cand in [*sheet_values, *(r.text(C_APPROVAL) for r in rows)]:
+        cand = (cand or "").strip().upper()
         if cand and rules.notice_matches(cand, record_no):
             return cand
     return ""
 
 
-def from_cargo(record_no: str, rows: list[HistoryRow]) -> tuple[str, str]:
-    """B. (통지번호, 오류). 키가 없으면 ('', '')."""
-    if not api.cargo_ready():
-        return "", ""
-    seen: set[tuple[str, str]] = set()
-    for r in rows:
-        key = (r.text(C_BL).strip(), r.text(C_CARGO).strip())
-        if not any(key) or key in seen:
-            continue
-        seen.add(key)
-        try:
-            texts = api.cargo_texts(bl_no=key[0], cargo_no=key[1])
-        except (api.NetError, api.AuthError) as e:
-            return "", str(e)
-        food = [t for t in texts if any(w in t for w in FOOD_WORDS)]
-        for t in food or texts:
-            got = rules.find_notices_in_text(t, record_no)
-            if got:
-                return got[0], ""
-    return "", ""
-
-
 def guess(info: ApprovalInfo) -> tuple[str, bool]:
-    """C. (통지번호, 끝까지 다 봤나). 통신·인증 오류면 Stop."""
+    """B. (통지번호, 끝까지 다 봤나). 통신·인증 오류면 Stop."""
     no = info.receipt_no
     calls = 0
     known = rules.known_guesses(no, astore.prefixes(_record_prefixes()))
@@ -161,8 +195,8 @@ def _skip(info: ApprovalInfo, today: date) -> bool:
                 return True
         except ValueError:
             pass
-    if info.state == rules.PENDING and info.checked_at[:10] == today.isoformat():
-        return True  # 판정 전: 다음 날 다시
+    if rules.NO_DECISION in info.reasons and info.checked_at[:10] == today.isoformat():
+        return True  # 판정일자 없음(판정 전일 수 있음): 다음 날 다시
     return False
 
 
@@ -178,7 +212,7 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
         info.report_applied_on = rec.applied_on  # 성적서·서류에 적힌 접수일(대조용)
     if not rules.valid_receipt(record_no):
         info.state, info.reasons = rules.CHECK, ["접수번호 형식이 숫자 12자리가 아님"]
-        info.checked_at = _now()
+        info.checked_at = _stamp(today)
         return _finish(info, rec, sid)
     if not force and _skip(info, today):
         return info
@@ -191,13 +225,13 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
             info.reasons = info.reasons or [
                 "유니패스 검사검역내역 키 없음(UNIPASS_MODE=live 필요), PDF 판정일자 없음"
             ]
-        info.checked_at = _now()
+        info.checked_at = _stamp(today)
         return _finish(info, rec, sid)
 
     try:
         notice, exhausted = _notice(info, record_no, sid)
     except Stop as e:
-        info.error, info.checked_at = str(e), _now()
+        info.error, info.checked_at = str(e), _stamp(today)
         return _finish(info, rec, sid)
     if not notice:
         if exhausted:
@@ -205,15 +239,15 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
         if not manual and not _apply_pdf(info, rec, sid, today):
             info.state = rules.CHECK
             info.reasons = ["통지번호를 찾지 못함" + ("" if exhausted else "(다음 실행에 이어서)")]
-        info.checked_at = _now()
+        info.checked_at = _stamp(today)
         return _finish(info, rec, sid)
 
     try:
         ins = api.fetch_inspection(notice)
     except (api.NetError, api.AuthError) as e:
-        info.error, info.checked_at = str(e), _now()
+        info.error, info.checked_at = str(e), _stamp(today)
         return _finish(info, rec, sid)
-    info.checked_at = _now()
+    info.checked_at = _stamp(today)
     if ins is None:
         info.miss_on = today.isoformat()
         if not manual and not _apply_pdf(info, rec, sid, today):
@@ -238,24 +272,19 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
 
 
 def _notice(info: ApprovalInfo, record_no: str, sid: str) -> tuple[str, bool]:
-    """저장된 통지번호 → A → B → C. (통지번호, 끝까지 다 봤나). 통신·인증 오류면 Stop."""
+    """저장된 통지번호 → A(검역이력) → B(맞혀 보기). (통지번호, 끝까지 다 봤나). 통신·인증 오류면 Stop."""
     if rules.notice_matches(info.notice_no, record_no):
         return info.notice_no, True
-    rows = rows_for(record_no, sid)
-    found = from_history(record_no, rows)
+    sheet_map, sheet_why = sheet_approvals(sid) if sid else ({}, "")
+    if sheet_why and sheet_why not in info.warnings:
+        info.warnings.append(sheet_why)
+    found = from_history(record_no, rows_for(record_no, sid), sheet_map.get(record_no, []))
     how = "검역이력"
-    cargo_err = ""
-    if not found:
-        found, cargo_err = from_cargo(record_no, rows)
-        how = "화물진행정보"
     if not found:
         found, exhausted = guess(info)
         how = "맞혀 보기"
         if not found:
-            # 화물진행정보가 통신·인증 오류였으면 '못 찾음'으로 확정하지 않는다
-            if cargo_err:
-                info.error = cargo_err
-            return "", exhausted and not cargo_err
+            return "", exhausted
     info.notice_no, info.notice_from, info.guess_pos = found, how, 0
     astore.add_prefix(found)
     return found, True
@@ -297,7 +326,7 @@ def check_all(
     shipper_id: str | None = None, force: bool = False, today: date | None = None
 ) -> dict:
     """구글 드라이브에서 가져온 실적(더미 제외)만 차례로 조회. 통신 오류가 나면 거기서 멈춘다."""
-    counts = {"확인됨": 0, "판정 전": 0, "확인 필요": 0, "건너뜀": 0, "오류": 0}
+    counts = {"확인됨": 0, "확인 필요": 0, "건너뜀": 0, "오류": 0}
     stopped = ""
     for rec, _sid in store.list_records(shipper_id):
         if not records.from_drive(rec) or records.record_is_dummy(rec):

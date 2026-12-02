@@ -25,7 +25,7 @@ DateSource = Literal["", "UNIPASS", "PDF", "MANUAL"]
 class ApprovalInfo(BaseModel):
     receipt_no: str
     notice_no: str = ""
-    notice_from: str = ""  # 검역이력 · 화물진행정보 · 맞혀 보기 · 저장
+    notice_from: str = ""  # 검역이력 · 맞혀 보기
     applied_on: str = ""  # 접수일자(rqstDt) — 표시만
     approved_on: str = ""  # 판정일자(inscQuanDtrmDt) — 만료 계산 기준
     result: str = ""  # 합격 여부(inscQuanPsxaYn)
@@ -33,7 +33,7 @@ class ApprovalInfo(BaseModel):
     models: list[str] = PField(default_factory=list)  # 실적 인정 모델(품명규격 괄호 안)
     items: list[dict] = PField(default_factory=list)  # 차수별 품명규격·수량·중량·화물관리번호
     date_source: DateSource = ""
-    state: str = ""  # 확인됨 · 판정 전 · 확인 필요
+    state: str = ""  # 확인됨 · 확인 필요(판정 전이면 이유 rules.NO_DECISION)
     reasons: list[str] = PField(default_factory=list)  # 확인 필요 이유
     warnings: list[str] = PField(default_factory=list)
     report_applied_on: str = ""  # 성적서에 적힌 접수일(rqstDt와 대조, 다르면 경고만)

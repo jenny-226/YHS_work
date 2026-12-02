@@ -64,6 +64,8 @@ def db(tmp_path, monkeypatch):
     )
     store.save_record(rec, "A")
     monkeypatch.setattr(service.rows_service, "list_history", lambda sid: [])
+    monkeypatch.setattr(service, "sheet_approvals", lambda sid: ({}, ""))  # 네트워크 금지
+    service._sheet_cache.clear()
     yield store
     get_settings.cache_clear()
 
@@ -118,6 +120,83 @@ def test_history_approval_number_used_without_guessing(db, monkeypatch):
     assert info.notice_from == "검역이력" and set(calls) == {NOTICE}
 
 
+def test_a_sheet_success(db, monkeypatch):
+    """A 성공: 검역이력 시트 승인번호 중 연도·뒤 8자리가 맞는 것만 쓴다(맞혀 보기 없음)."""
+    wrong_year = "2CE2022712345678"
+    monkeypatch.setattr(
+        service, "sheet_approvals", lambda sid: ({RECEIPT: [wrong_year, NOTICE]}, "")
+    )
+    calls: list[str] = []
+    _api(monkeypatch, calls=calls)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.notice_no == NOTICE and info.notice_from == "검역이력"
+    assert set(calls) == {NOTICE}  # 판정일자 조회만, 맞혀 보기 호출 없음
+    assert info.approved_on == "2023-04-25"
+
+
+def test_a_fail_then_b_success(db, monkeypatch):
+    """A 실패(시트 승인번호 뒤 8자리 다름) → B 맞혀 보기로 찾음."""
+    monkeypatch.setattr(
+        service, "sheet_approvals", lambda sid: ({RECEIPT: ["2CE2023799999999"]}, "")
+    )
+    _api(monkeypatch)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.notice_no == NOTICE and info.notice_from == "맞혀 보기"
+
+
+def test_a_and_b_fail(db, monkeypatch):
+    """모두 실패: A에 맞는 번호 없음, B 끝까지 못 찾음 → 확인 필요, 만료일 없음, 7일 대기."""
+    from app.a2_registry.records import service as records
+
+    monkeypatch.setattr(service, "MAX_GUESS_PER_RUN", 100000)
+    monkeypatch.setattr(
+        service, "sheet_approvals", lambda sid: ({}, "검역이력 시트를 읽지 못함(x)")
+    )
+    _api(monkeypatch, answer="none")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.state == rules.CHECK and info.miss_on == TODAY.isoformat()
+    assert "통지번호를 찾지 못함" in info.reasons[0]
+    assert "검역이력 시트를 읽지 못함(x)" in info.warnings
+    assert records.get_record(RECEIPT).expires_on is None
+
+
+def test_expiry_from_decision_date_not_receipt_date(db, monkeypatch):
+    """접수일자(2022-12-20)와 판정일자(2023-01-05)가 다르면 판정일자 + 5년."""
+    from app.a2_registry.records import service as records
+
+    _api(monkeypatch, decided="20230105", applied="20221220")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert (info.applied_on, info.approved_on) == ("2022-12-20", "2023-01-05")
+    rec = records.get_record(RECEIPT)
+    assert rec.expires_on == "2028-01-05"  # 접수일자 기준이면 2027-12-20
+
+
+def test_approvals_from_table_finds_header_row():
+    table = [
+        ["검역 이력"],
+        ["B/L Number", "실적접수번호\n(승인일)", "승인번호"],
+        ["BL1", f"{RECEIPT} (2023.04.25)", NOTICE.lower()],
+        ["BL2", f"{RECEIPT} (2023.04.25)", NOTICE],  # 같은 값은 한 번만
+        ["BL3", "", "2CE2023700000000"],  # 실적번호 없는 행은 건너뜀
+        ["BL4"],  # 짧은 줄
+    ]
+    assert service.approvals_from_table(table) == {RECEIPT: [NOTICE]}
+    assert service.approvals_from_table([["다른 표"]]) == {}
+
+
+def test_sheet_not_configured_is_warning_only(monkeypatch):
+    from app.core.errors import AppError
+
+    def no_sheet(key):
+        raise AppError("sheet_not_configured", "검역 이력 (공유본) 시트 ID가 .env에 없습니다.", 409)
+
+    service._sheet_cache.clear()
+    monkeypatch.setattr(service.sheets, "tabs", no_sheet)
+    got, why = service.sheet_approvals("A")
+    assert got == {} and "시트 ID" in why
+    service._sheet_cache.clear()
+
+
 def test_network_error_stops_without_miss(db, monkeypatch):
     def boom(url, params=None, timeout=None):
         raise httpx.ConnectError(f"fail {url}?crkyCn={params['crkyCn']}")
@@ -154,11 +233,17 @@ def test_guess_resumes_across_runs(db, monkeypatch):
     assert not info.miss_on and info.guess_pos > 0  # 다 못 봤으면 못 찾음 아님, 위치 저장
 
 
-def test_pending_rechecked_next_day(db, monkeypatch):
+def test_no_decision_is_check_and_rechecked_next_day(db, monkeypatch):
     _api(monkeypatch, decided="")
     info = service.lookup(RECEIPT, today=TODAY)
-    assert info.state == rules.PENDING and info.date_source == ""
-    assert astore.verified_date(RECEIPT) is None
+    assert info.state == rules.CHECK and info.reasons == [rules.NO_DECISION]
+    assert info.date_source == "" and astore.verified_date(RECEIPT) is None
+    calls: list[str] = []
+    _api(monkeypatch, decided="", calls=calls)
+    service.lookup(RECEIPT, today=TODAY)
+    assert calls == []  # 같은 날은 다시 안 부름
+    service.lookup(RECEIPT, today=date(2026, 12, 2))
+    assert set(calls) == {NOTICE}  # 다음 날 다시(저장된 통지번호로만, 차수 01·02)
 
 
 def test_manual_date_kept_on_relookup(db, monkeypatch):

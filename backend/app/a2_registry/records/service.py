@@ -111,11 +111,10 @@ def refresh(rec: Record, today: date | None = None) -> Record:
 
 
 def approval_state(rec: Record) -> str:
-    """화면 상태: 판정일자가 확인되면 유효·만료 임박·만료, 아니면 '판정 전'·'확인 필요'."""
+    """화면 상태: 판정일자가 확인되면 유효·만료 임박·만료, 아니면 '확인 필요'(이유는 approval 조회 정보)."""
     if rec.approved_on:
         return rec.status
-    info = approval_store.get(rec.record_no)
-    return "판정 전" if info and info.state == "판정 전" else "확인 필요"
+    return "확인 필요"
 
 
 def list_records(

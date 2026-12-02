@@ -5,6 +5,8 @@
 - 판정일자 approved_on = 유니패스 inscQuanDtrmDt. 만료 계산의 유일한 기준이다.
   접수일자 + 5년으로 대신 계산하는 코드는 만들지 않는다.
 
+상태는 '확인됨'·'확인 필요' 둘뿐이다(판정 전도 '확인 필요' + 이유 NO_DECISION, HS 요청 12/02).
+
 통지번호 형식(기존 도구 inspection.find_notice 규칙):
   "2" + 글자1 + 글자1 + 접수연도4(접수번호 앞 4자리) + 숫자1 + 접수번호 뒤 8자리 = 16자
 """
@@ -16,7 +18,6 @@ from datetime import date
 
 RECEIPT_RE = re.compile(r"\d{12}")
 NOTICE_RE = re.compile(r"2[A-Z]{2}\d{4}\d\d{8}")
-NOTICE_FIND_RE = re.compile(r"2[A-Z]{2}\d{13}")  # 글 안에서 통지번호 모양 찾기
 
 # 맞혀 보기(C) 둘째 순서: 자주 나온 글자부터(HS 요청 12/01)
 SECOND_FIRST = "BCADEFG"
@@ -25,9 +26,10 @@ DIGIT_FIRST = "1370"
 KNOWN_DIGITS = "1370245689"  # 저장해 둔 앞 3글자 + 숫자 0~9
 
 PASS_VALUES = ("Y", "합격", "적합")
-PENDING = "판정 전"
 CHECK = "확인 필요"
 OK = "확인됨"
+# 유니패스에 판정일자가 아직 없을 때의 이유(판정 전일 수 있음). 이 이유면 다음 날 다시 조회한다
+NO_DECISION = "판정일자 없음(판정 전일 수 있음) - 다음 날 다시 조회"
 
 
 def valid_receipt(receipt_no: str) -> bool:
@@ -39,15 +41,6 @@ def notice_matches(notice: str, receipt_no: str) -> bool:
     if not (NOTICE_RE.fullmatch(notice or "") and valid_receipt(receipt_no)):
         return False
     return notice[3:7] == receipt_no[:4] and notice[-8:] == receipt_no[-8:]
-
-
-def find_notices_in_text(text: str, receipt_no: str) -> list[str]:
-    """글(화물진행 이벤트 등) 안에서 이 접수번호와 맞는 통지번호만."""
-    out: list[str] = []
-    for m in NOTICE_FIND_RE.findall((text or "").upper()):
-        if notice_matches(m, receipt_no) and m not in out:
-            out.append(m)
-    return out
 
 
 def _ordered(first: str, alphabet: str) -> str:
@@ -130,8 +123,9 @@ def verify(
     today: date | None = None,
     source: str = "UNIPASS",
 ) -> tuple[str, list[str], list[str]]:
-    """(상태, 막는 이유[], 경고[]). 상태: 확인됨 · 판정 전 · 확인 필요.
+    """(상태, 막는 이유[], 경고[]). 상태: 확인됨 · 확인 필요.
 
+    판정일자 없음 · 판정일자 < 접수일자 · 불합격이면 '확인 필요'(만료일을 만들지 않는다).
     UNIPASS는 모든 검사, PDF·MANUAL은 그 출처에 있는 값만 검사한다(합격·통지번호는 유니패스 값이 있을 때만).
     """
     today = today or date.today()
@@ -140,9 +134,7 @@ def verify(
     if not valid_receipt(receipt_no):
         reasons.append("접수번호 형식이 숫자 12자리가 아님")
     if not approved_on:
-        if source == "UNIPASS":
-            return PENDING, ["판정일자 없음(판정 전) - 다음 날 다시 조회"], warnings
-        return CHECK, ["판정일자 없음"], warnings
+        return CHECK, [NO_DECISION if source == "UNIPASS" else "판정일자 없음"], warnings
     if applied_on and approved_on < applied_on:
         reasons.append(f"판정일자({approved_on})가 접수일자({applied_on})보다 빠름")
     if approved_on > today.isoformat():
