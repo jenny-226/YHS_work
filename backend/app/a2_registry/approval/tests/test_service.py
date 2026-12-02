@@ -292,6 +292,74 @@ def test_pdf_fallback_when_unipass_off(db, monkeypatch, tmp_path):
     assert astore.verified_date(RECEIPT) == "2023-04-25"
 
 
+def _decl(db, tmp_path, accepted="2022-01-03", receipt=RECEIPT, received="2021-12-27"):
+    """드라이브 수입신고서 JSON(등록 때 저장 형식)을 두고 실적 근거에 연결."""
+    import json
+
+    folder = tmp_path / "data" / "registry" / "A"
+    folder.mkdir(parents=True, exist_ok=True)
+    body = {"data": {"receipt_no": receipt, "receipt_date": received, "accepted_date": accepted}}
+    (folder / f"d2_{RECEIPT} 수입신고서.json").write_text(json.dumps(body), encoding="utf-8")
+    rec, sid = db.get_record(RECEIPT)
+    rec.evidence.append(Evidence(source="IMPORT_DECL", ref="d2", note="구글 드라이브 수입신고서"))
+    db.save_record(rec, sid)
+
+
+def _mock_mode(monkeypatch):
+    monkeypatch.setenv("UNIPASS_MODE", "mock")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
+
+def test_decl_accepted_date_sets_expiry_when_unipass_off(db, monkeypatch, tmp_path):
+    from app.a2_registry.records import service as records
+
+    _mock_mode(monkeypatch)
+    _decl(db, tmp_path, accepted="2022-01-03")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "DECL" and info.state == rules.OK
+    assert info.applied_on == "2021-12-27"
+    rec = records.refresh(db.get_record(RECEIPT)[0], TODAY)
+    assert rec.approved_on == "2022-01-03"
+    assert rec.expires_on == "2027-01-03"  # 수리일자 + 5년
+    assert rec.status == "만료 임박"  # 33일 남음 → 90일 단계 안
+    assert records.approval_state(rec) == "만료 임박"
+
+
+def test_decl_past_five_years_is_expired(db, monkeypatch, tmp_path):
+    from app.a2_registry.records import service as records
+
+    _mock_mode(monkeypatch)
+    _decl(db, tmp_path, accepted="2021-11-29", received="2021-11-24")
+    service.lookup(RECEIPT, today=TODAY)
+    rec = records.refresh(db.get_record(RECEIPT)[0], TODAY)
+    assert rec.expires_on == "2026-11-29" and rec.status == "만료"
+
+
+def test_decl_of_other_receipt_is_ignored(db, monkeypatch, tmp_path):
+    _mock_mode(monkeypatch)
+    _decl(db, tmp_path, receipt="202399999999")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.state == rules.CHECK and astore.verified_date(RECEIPT) is None
+
+
+def test_unipass_decision_beats_decl(db, monkeypatch, tmp_path):
+    _decl(db, tmp_path, accepted="2023-04-28")
+    _api(monkeypatch)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "UNIPASS" and astore.verified_date(RECEIPT) == "2023-04-25"
+
+
+def test_check_all_without_unipass_runs_once_a_day(db, monkeypatch, tmp_path):
+    _mock_mode(monkeypatch)
+    _decl(db, tmp_path)
+    monkeypatch.setattr(service.records, "from_drive", lambda rec: True)
+    first = service.check_all(today=TODAY)
+    again = service.check_all(today=TODAY)
+    assert first["counts"]["확인됨"] == 1 and again["counts"]["건너뜀"] == 1
+
+
 def test_alert_stage_and_sent_key_follow_expiry(db, monkeypatch):
     from app.a2_registry.alerts import service as alerts
 

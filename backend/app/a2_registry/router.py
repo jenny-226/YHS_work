@@ -44,8 +44,14 @@ _approval_started = threading.Event()
 
 
 def _approval_check_once() -> None:
-    """프로그램 시작 후 첫 실적 조회 때 1번, 뒤에서 판정일자 조회(판정 전은 다음 날, 못 찾음은 7일 뒤 다시)."""
-    if _approval_started.is_set() or not approval_api.live_ready():
+    """판정일자 조회.
+    - 유니패스 live: 프로그램 시작 후 첫 실적 조회 때 1번, 뒤에서(판정 전은 다음 날, 못 찾음은 7일 뒤 다시).
+    - mock·키 없음: 네트워크 없이 드라이브 서류(성적서 PDF 판정일자 → 수입신고서 수리일자)만 보므로
+      목록을 줄 때마다 바로 한다. 이미 본 실적은 하루 한 번만 다시 보고, 새로 등록한 실적은 바로 본다."""
+    if not approval_api.live_ready():
+        approval.check_all()
+        return
+    if _approval_started.is_set():
         return
     _approval_started.set()
 
@@ -222,6 +228,7 @@ def check_approvals(shipper_id: str | None = None, force: bool = False) -> dict:
 
 @router.get("/alerts")
 def get_alerts(shipper_id: str | None = None, within_days: int | None = None) -> dict:
+    _approval_check_once()
     items = alerts.expiring(shipper_id, within_days)
     ok, why = gmail.configured()
     return {
@@ -234,6 +241,7 @@ def get_alerts(shipper_id: str | None = None, within_days: int | None = None) ->
 
 @router.get("/alerts/preview")
 def preview(shipper_id: str | None = None) -> dict:
+    _approval_check_once()
     items = [a for a in alerts.expiring(shipper_id) if not a.sent]
     label = get_rules(shipper_id).display_name if shipper_id else "전체"
     subject, body = alerts.mail_text(items, label)
@@ -242,5 +250,6 @@ def preview(shipper_id: str | None = None) -> dict:
 
 @router.post("/alerts/send")
 def send_alerts(shipper_id: str | None = None) -> dict:
+    _approval_check_once()
     label = get_rules(shipper_id).display_name if shipper_id else "전체"
     return alerts.send(shipper_id, label)

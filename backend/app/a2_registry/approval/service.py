@@ -17,10 +17,13 @@
 검증(rules.verify): 판정일자 없음 · 판정일자 < 접수일자 · 불합격이면 '확인 필요'(만료일 비움).
 만료일 = 판정일자 + 5년(RECORD_VALID_YEARS). 접수일자(rqstDt)로는 계산하지 않는다.
 
-판정일자 출처 우선순위: UNIPASS(API004) > PDF(원본 성적서 '판정일자' 라벨) > MANUAL(담당자 입력, 재조회해도 유지)
-  > 없음 = '확인 필요'. 사용자는 날짜만 넣고 5년 계산은 늘 프로그램이 한다.
+판정일자 출처 우선순위: UNIPASS(API004) > PDF(원본 성적서 '판정일자' 라벨)
+  > DECL(구글 드라이브 수입신고서 JSON의 수리일자 accepted_date — 정밀검사 합격 뒤 수리되므로 판정일자 대신 씀)
+  > 없음 = '확인 필요'. MANUAL(담당자 입력)은 재조회해도 유지.
+  유니패스가 mock이거나 키가 없으면 PDF·DECL만 본다(가상 검사검역내역은 만들지 않는다). 사용자는 날짜만 넣고 5년 계산은 늘 프로그램이 한다.
 """
 
+import json
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -183,12 +186,64 @@ def _apply_pdf(info: ApprovalInfo, rec: Record, shipper_id: str, today: date) ->
     return False
 
 
+def decl_dates(rec: Record, shipper_id: str) -> dict:
+    """이 실적의 드라이브 수입신고서 JSON(등록 때 DATA_DIR/registry/<화주>/<doc_id>_파일명)에서
+    접수일(receipt_date)·수리일자(accepted_date). 접수번호가 이 실적번호인 것만."""
+    folder = get_settings().data_path / "registry" / shipper_id
+    for e in rec.evidence:
+        if e.source != "IMPORT_DECL" or not e.ref:
+            continue
+        for path in sorted(folder.glob(f"{e.ref}_*")):
+            if path.suffix.lower() != ".json":
+                continue
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            data = body.get("data", body) if isinstance(body, dict) else {}
+            if not isinstance(data, dict):
+                continue
+            no = str(data.get("receipt_no") or "").strip()
+            if no and no != rec.record_no:
+                continue
+            accepted = rules.to_iso(str(data.get("accepted_date") or ""))
+            if accepted:
+                return {
+                    "applied_on": rules.to_iso(str(data.get("receipt_date") or "")),
+                    "approved_on": accepted,
+                }
+    return {"applied_on": "", "approved_on": ""}
+
+
+def _apply_decl(info: ApprovalInfo, rec: Record, shipper_id: str, today: date) -> bool:
+    """드라이브 수입신고서 수리일자를 출처(DECL)로. 성공하면 True(검증 결과는 info.state)."""
+    got = decl_dates(rec, shipper_id)
+    if not got["approved_on"]:
+        return False
+    applied = info.applied_on or got["applied_on"]
+    state, reasons, warnings = rules.verify(
+        info.receipt_no, "", applied, got["approved_on"], "", "", today, source="DECL"
+    )
+    info.applied_on = applied
+    info.approved_on, info.date_source = got["approved_on"], "DECL"
+    info.state, info.reasons = state, reasons
+    info.warnings = list(dict.fromkeys([*info.warnings, *warnings]))
+    return True
+
+
+def _apply_docs(info: ApprovalInfo, rec: Record, shipper_id: str, today: date) -> bool:
+    """유니패스 판정일자가 없을 때: 성적서 PDF '판정일자' → 드라이브 수입신고서 수리일자 순."""
+    return _apply_pdf(info, rec, shipper_id, today) or _apply_decl(info, rec, shipper_id, today)
+
+
 def _skip(info: ApprovalInfo, today: date) -> bool:
     """이번 실행에서 건너뛸지(force가 아닐 때)."""
     if info.date_source == "MANUAL":
         return True  # 담당자 입력은 재조회해도 덮어쓰지 않는다
     if info.date_source == "UNIPASS" and info.state == rules.OK:
         return True
+    if not api.live_ready() and info.state and info.checked_at[:10] == today.isoformat():
+        return True  # 유니패스 없이 서류만 보는 경우: 하루 한 번이면 충분(새 실적은 info가 없어 바로 조회)
     if info.miss_on:
         try:
             if today < date.fromisoformat(info.miss_on) + timedelta(days=MISS_RETRY_DAYS):
@@ -220,10 +275,10 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
     info.error = ""
     if not api.live_ready():
         # 유니패스를 부를 수 없으면(키 없음·mock) PDF만. 가상 검사검역내역은 만들지 않는다
-        if not manual and not _apply_pdf(info, rec, sid, today):
+        if not manual and not _apply_docs(info, rec, sid, today):
             info.state = info.state or rules.CHECK
             info.reasons = info.reasons or [
-                "유니패스 검사검역내역 키 없음(UNIPASS_MODE=live 필요), PDF 판정일자 없음"
+                "유니패스 검사검역내역 키 없음(UNIPASS_MODE=live 필요), 성적서 판정일자·수입신고서 수리일자 없음"
             ]
         info.checked_at = _stamp(today)
         return _finish(info, rec, sid)
@@ -236,7 +291,7 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
     if not notice:
         if exhausted:
             info.miss_on = today.isoformat()
-        if not manual and not _apply_pdf(info, rec, sid, today):
+        if not manual and not _apply_docs(info, rec, sid, today):
             info.state = rules.CHECK
             info.reasons = ["통지번호를 찾지 못함" + ("" if exhausted else "(다음 실행에 이어서)")]
         info.checked_at = _stamp(today)
@@ -250,7 +305,7 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
     info.checked_at = _stamp(today)
     if ins is None:
         info.miss_on = today.isoformat()
-        if not manual and not _apply_pdf(info, rec, sid, today):
+        if not manual and not _apply_docs(info, rec, sid, today):
             info.state, info.reasons = rules.CHECK, [f"통지번호 {notice} 검사검역내역 없음"]
         return _finish(info, rec, sid)
     info.notice_no, info.miss_on = notice, ""
@@ -266,7 +321,9 @@ def lookup(record_no: str, force: bool = False, today: date | None = None) -> Ap
     info.state, info.reasons, info.warnings = state, reasons, warnings
     if ins.approved_on:
         info.approved_on, info.date_source = ins.approved_on, "UNIPASS"
-    elif not _apply_pdf(info, rec, sid, today):  # 판정 전: PDF가 있으면 그것, 없으면 다음 날 다시
+    elif not _apply_docs(
+        info, rec, sid, today
+    ):  # 판정 전: 서류 날짜가 있으면 그것, 없으면 다음 날 다시
         info.approved_on, info.date_source = "", ""
     return _finish(info, rec, sid)
 
@@ -313,7 +370,12 @@ def memo_text(info: ApprovalInfo) -> str:
     if info.error:
         return f"판정일자 조회 중단: {info.error} - 다음 실행에서 다시"
     if info.state == rules.OK:
-        src = {"UNIPASS": "유니패스 검사검역내역", "PDF": "성적서 PDF", "MANUAL": "담당자 입력"}
+        src = {
+            "UNIPASS": "유니패스 검사검역내역",
+            "PDF": "성적서 PDF",
+            "DECL": "수입신고서 수리일자",
+            "MANUAL": "담당자 입력",
+        }
         tail = f" {info.notice_no}" if info.notice_no else ""
         office = f" ({info.office})" if info.office else ""
         return f"판정일자 출처: {src.get(info.date_source, '')}{tail}{office}"

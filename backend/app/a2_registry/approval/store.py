@@ -19,7 +19,8 @@ KEY = "approval:"
 PREFIX_KEY = "approval:prefixes"
 # 기존 도구에서 확인된 통지번호 앞 글자(처음 순서). 찾을 때마다 횟수를 늘려 많이 나온 순으로 본다
 DEFAULT_PREFIXES = ["2BB", "2BD", "2BH", "2CE", "2BC"]
-DateSource = Literal["", "UNIPASS", "PDF", "MANUAL"]
+# 판정일자 출처 우선순위: UNIPASS(검사검역내역) > PDF(성적서 '판정일자') > DECL(드라이브 수입신고서 수리일자) · MANUAL(담당자)은 덮어쓰지 않음
+DateSource = Literal["", "UNIPASS", "PDF", "DECL", "MANUAL"]
 
 
 class ApprovalInfo(BaseModel):
@@ -54,7 +55,7 @@ def put(info: ApprovalInfo) -> ApprovalInfo:
 
 
 def verified_date(record_no: str) -> str | None:
-    """만료 계산에 쓸 판정일자. 검증을 통과한 UNIPASS·PDF·MANUAL 값만. 없으면 None(= 확인 필요)."""
+    """만료 계산에 쓸 판정일자. 검증을 통과한 UNIPASS·PDF·DECL·MANUAL 값만. 없으면 None(= 확인 필요)."""
     info = get(record_no)
     if info and info.state == rules.OK and info.date_source and info.approved_on:
         return info.approved_on

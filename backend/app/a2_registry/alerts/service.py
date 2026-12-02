@@ -221,7 +221,12 @@ def mail_text(items: list[AlertItem], shipper_label: str) -> tuple[str, str]:
     return subject, "\n".join(lines)
 
 
-DATE_SOURCE_LABEL = {"UNIPASS": "유니패스", "PDF": "성적서 PDF", "MANUAL": "담당자 입력"}
+DATE_SOURCE_LABEL = {
+    "UNIPASS": "유니패스",
+    "PDF": "성적서 PDF",
+    "DECL": "수입신고서 수리일자",
+    "MANUAL": "담당자 입력",
+}
 
 
 def _dot(d: str) -> str:
