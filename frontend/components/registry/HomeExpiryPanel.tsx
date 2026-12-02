@@ -13,7 +13,8 @@ import { cardRadius, colors, font, space } from "@/components/ui/tokens";
 import { REGISTRY } from "@/lib/text/registry";
 
 const H = REGISTRY.home;
-const TAB2 = "/registry/alerts/";
+// 카드·링크는 종류별 메뉴로 간다 (HS 요청 12/02: 만료 알림 메뉴를 나눔)
+const TAB2: Record<Kind, string> = { factory: "/registry/factories/", record: "/registry/records/" };
 
 function Bucket({ range, list, shipperName }: { range: "m1" | "m3"; list: Item[]; shipperName: string }) {
   const router = useRouter();
@@ -47,7 +48,7 @@ function Bucket({ range, list, shipperName }: { range: "m1" | "m3"; list: Item[]
           </p>
         )}
         {list.map((it) => (
-          <ItemCard key={it.key} item={it} shipperName={shipperName} active={false} onClick={() => router.push(TAB2)} />
+          <ItemCard key={it.key} item={it} shipperName={shipperName} active={false} onClick={() => router.push(TAB2[it.kind])} />
         ))}
       </div>
     </div>
@@ -68,7 +69,7 @@ function Column({ kind, items, shipperName }: { kind: Kind; items: Item[]; shipp
       >
         <strong style={{ fontSize: font.lg }}>{REGISTRY.board.tabs[kind]}</strong>
         <span style={{ marginLeft: "auto" }}>
-          <Link href={TAB2}>{H.toTab}</Link>
+          <Link href={TAB2[kind]}>{H.toTab}</Link>
         </span>
       </div>
       <Bucket range="m1" list={items.filter((i) => i.bucket === "m1")} shipperName={shipperName} />

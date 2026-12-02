@@ -140,7 +140,7 @@ export function TopBar({
       {badges && badges.mismatch > 0 && <span style={{ ...small, color: colors.mismatch }}>■ {HOME.badges.mismatch(badges.mismatch)}</span>}
       {badges && badges.edited > 0 && <span style={{ ...small, color: colors.edited }}>✎ {HOME.badges.edited(badges.edited)}</span>}
       {sep}
-      <Link href="/registry/alerts/" style={small}>
+      <Link href="/registry/records/" style={small}>
         {HOME.bar.recordSoon} <strong style={{ color: soon ? colors.edited : colors.ok }}>{soon ?? "–"}</strong>
       </Link>
       <Link href="/connections/" style={small}>

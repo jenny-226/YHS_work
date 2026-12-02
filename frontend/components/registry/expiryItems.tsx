@@ -167,11 +167,14 @@ export function ItemCard({
   shipperName,
   active,
   onClick,
+  showKind = false,
 }: {
   item: Item;
   shipperName: string;
   active: boolean;
   onClick: () => void;
+  /** 해외제조업소·정밀검사를 한 구간에 섞어 보일 때 종류 표시 */
+  showKind?: boolean;
 }) {
   const style: CSSProperties = {
     textAlign: "left",
@@ -188,6 +191,7 @@ export function ItemCard({
   return (
     <button type="button" onClick={onClick} style={style} aria-pressed={active}>
       <div style={{ display: "flex", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
+        {showKind && <Badge tone={item.kind === "factory" ? "info" : "neutral"}>{B.kindTag[item.kind]}</Badge>}
         <LabelBadge label={item.label} />
         <span style={{ color: colors.muted, fontSize: font.md }}>{leftText(item)}</span>
         {item.expires && (

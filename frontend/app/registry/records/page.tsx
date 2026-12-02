@@ -1,6 +1,6 @@
 "use client";
-// 탭 2. 서류 등록·만료 알림 › 만료 알림 = 해외제조업소 · 정밀검사 업데이트 (DESIGN 6-3, HS 요청 12/01).
-// 드라이브 공유본 자동 가져오기 → 마감 구간 보드 → 알림 메일. 배치만 한다. 담당: YHS
+// 탭 2. 서류 등록·만료 알림 › 정밀검사 실적 (HS 요청 12/02: 만료 알림 메뉴를 대신함). 배치만 한다. 담당: YHS
+// 만료 구간 3개(1개월 이하 · 3개월 전 · 유효)로 실적 조회 → 만료 3개월·1개월 전 알림 메일(실적·업소코드 공용).
 import { useState } from "react";
 
 import { DriveSync } from "@/components/registry/DriveSync";
@@ -15,7 +15,7 @@ import { useShipper } from "@/lib/hooks/useShipper";
 import { T } from "@/lib/text/common";
 import { REGISTRY } from "@/lib/text/registry";
 
-export default function AlertsPage() {
+export default function RecordsPage() {
   const { shippers, shipperId, setShipperId, shipperName, error } = useShipper();
   const [reloadKey, setReloadKey] = useState(0);
   const [upload, setUpload] = useState(false);
@@ -24,13 +24,13 @@ export default function AlertsPage() {
   return (
     <div>
       <PageHeader
-        title={REGISTRY.board.title}
-        sub={REGISTRY.board.sub}
+        title={REGISTRY.board.recordsPageTitle}
+        sub={REGISTRY.board.recordsPageSub}
         actions={
           <>
             <ShipperSelect shippers={shippers} value={shipperId} onChange={setShipperId} />
             <Button variant="primary" disabled={!shipperId} onClick={() => setUpload(true)}>
-              {REGISTRY.board.upload}
+              {REGISTRY.upload}
             </Button>
           </>
         }
@@ -42,9 +42,9 @@ export default function AlertsPage() {
         </Card>
       ) : (
         <>
-          <Card>
+          <Card title={REGISTRY.board.recordBoardTitle}>
             <DriveSync shipperIds={[shipperId]} onDone={changed} />
-            <ExpiryBoard shipperId={shipperId} shipperName={shipperName} reloadKey={reloadKey} />
+            <ExpiryBoard shipperId={shipperId} shipperName={shipperName} reloadKey={reloadKey} kinds={["record"]} />
           </Card>
           <Card>
             <ExpiryAlerts shipperId={shipperId} reloadKey={reloadKey} />

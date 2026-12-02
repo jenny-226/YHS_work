@@ -49,7 +49,8 @@ export const TABS: readonly Tab[] = [
     side: [
       { href: "/registry/", label: T.side.registry.records, icon: "▤" },
       { href: "/registry/factories/", label: T.side.registry.factories, icon: "⌂" },
-      { href: "/registry/alerts/", label: T.side.registry.alerts, icon: "⏰" },
+      // 만료 알림 메뉴 → 정밀검사 실적 메뉴 (HS 요청 12/02)
+      { href: "/registry/records/", label: T.side.registry.preciseRecords, icon: "🧪" },
     ],
   },
   {

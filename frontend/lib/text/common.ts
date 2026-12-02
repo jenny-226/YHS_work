@@ -16,7 +16,7 @@ export const T = {
   // 탭별 사이드바 메뉴 (DESIGN 2장 사이드바 표). 경로는 lib/nav.ts
   side: {
     home: { overview: "전체 현황" },
-    registry: { records: "실적 현황", factories: "해외제조업소 코드", alerts: "만료 알림" },
+    registry: { records: "실적 현황", factories: "해외제조업소 코드", preciseRecords: "정밀검사 실적" },
     // 검역 리스트 탭 사이드바 = 업무 순서 3단계 (검역 리스트 탭 0단계, HS 요청 11/26)
     list: { upload: "서류 올리기·추출", review: "서류 대조·검수", table: "완성된 검역 리스트" },
     judge: { groups: "신고건 묶음", evidence: "판단 근거" },

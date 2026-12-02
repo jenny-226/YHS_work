@@ -1,6 +1,7 @@
 "use client";
-// 해외제조업소 · 정밀검사 업데이트 보드 (탭 2 › 만료 알림 메뉴, HS 요청 12/01). 담당: YHS
-// - 하위 탭 2개: 해외제조업소 코드(등록일 + 2년) / 정밀검사 실적(승인일 + 5년). 만료일 계산은 백엔드, 이 부품은 구간 나누기와 그리기만.
+// 해외제조업소 · 정밀검사 만료 구간 보드 (탭 2, HS 요청 12/01·12/02). 담당: YHS
+// - kinds로 보일 종류를 고른다: 실적 현황 = 둘 다 섞어서(종류 표시), 해외제조업소 코드 메뉴 = factory, 정밀검사 실적 메뉴 = record.
+//   해외제조업소 코드(등록일 + 2년) / 정밀검사 실적(승인일 + 5년). 만료일 계산은 백엔드, 이 부품은 구간 나누기와 그리기만.
 // - 구간(달력) 3개를 나란히: 1개월 이하 · 3개월 전(1~3개월) · 나머지 유효(3개월 넘음). 구간 머리에 영업일 기준 범위, 항목마다 남은 영업일.
 // - 마감 안 된 항목은 모두 보이고 [항목 선택] 드롭다운으로 하나를 조회, 마감된 항목은 [마감된 항목] 드롭다운에서만 조회.
 // - 자료는 드라이브 공유본에서 등록한 실적·수입신고서만(백엔드가 더미를 뺀다. 화면에서도 한 번 더 거른다).
@@ -18,6 +19,7 @@ import {
   NEAR_MONTHS,
   URGENT_BIZ_DAYS,
   WARN_BIZ_DAYS,
+  byExpiry,
   leftText,
   useExpiryItems,
 } from "@/components/registry/expiryItems";
@@ -34,12 +36,13 @@ export function ExpiryBoard({
   shipperId,
   shipperName,
   reloadKey,
+  kinds,
 }: {
   shipperId: string;
   shipperName: string;
   reloadKey: number;
+  kinds: readonly Kind[];
 }) {
-  const [kind, setKind] = useState<Kind>("factory");
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
   const [picked, setPicked] = useState("");
@@ -50,9 +53,11 @@ export function ExpiryBoard({
   useEffect(() => {
     setPicked("");
     setPickedExpired("");
-  }, [kind, shipperId]);
+  }, [shipperId]);
 
-  const current = items[kind];
+  const mixed = kinds.length > 1;
+  const current = mixed ? kinds.flatMap((k) => items[k]).sort(byExpiry) : (items[kinds[0]] ?? []);
+  const placeholder = mixed ? B.searchAll : kinds[0] === "factory" ? B.search : B.searchRecord;
   const q = applied.trim().toLowerCase();
   const shown = q ? current.filter((i) => i.search.includes(q)) : current;
   const live = shown.filter((i) => i.bucket !== "expired");
@@ -69,9 +74,6 @@ export function ExpiryBoard({
   const farBiz = businessDaysUntil(today, far);
   const dayAfter = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
 
-  const tabCount = (k: Kind) => items[k].filter((i) => i.bucket === "m1").length;
-  const tabUrgent = (k: Kind) => items[k].some((i) => i.bucket !== "expired" && i.label === "urgent");
-
   const counts = (list: Item[]) => ({
     urgent: list.filter((i) => i.label === "urgent").length,
     warn: list.filter((i) => i.label === "warn").length,
@@ -85,52 +87,13 @@ export function ExpiryBoard({
 
   return (
     <div>
-      {/* 하위 탭 */}
-      <div style={{ display: "flex", gap: space.lg, borderBottom: `1px solid ${colors.line}`, marginBottom: space.md }}>
-        {(["factory", "record"] as const).map((k) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setKind(k)}
-            style={{
-              background: "none",
-              border: "none",
-              borderBottom: `3px solid ${kind === k ? colors.brand : "transparent"}`,
-              color: kind === k ? colors.brand : colors.text,
-              fontWeight: kind === k ? 700 : 500,
-              fontSize: font.lg,
-              padding: `${space.sm}px ${space.md}px`,
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: space.sm,
-            }}
-          >
-            {B.tabs[k]}
-            <span
-              style={{
-                fontSize: font.sm,
-                background: colors.bgSubtle,
-                borderRadius: 999,
-                padding: `0 ${space.sm}px`,
-                color: colors.text,
-              }}
-              title={B.buckets.m1(tabCount(k))}
-            >
-              {tabUrgent(k) && <span style={{ color: colors.mismatch }}>● </span>}
-              {tabCount(k)}
-            </span>
-          </button>
-        ))}
-      </div>
-
       {/* 검색 · 라벨 설명 */}
       <div style={{ display: "flex", gap: space.sm, alignItems: "center", flexWrap: "wrap" }}>
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && setApplied(query)}
-          placeholder={kind === "factory" ? B.search : B.searchRecord}
+          placeholder={placeholder}
           style={{ flex: "1 1 280px", padding: space.sm, border: `1px solid ${colors.border}`, borderRadius: radius }}
         />
         <Button onClick={() => setApplied(query)}>{B.searchBtn}</Button>
@@ -197,6 +160,7 @@ export function ExpiryBoard({
               shipperName={shipperName}
               picked={picked}
               onPick={select}
+              showKind={mixed}
             />
             <BucketBox
               tone="warn"
@@ -208,6 +172,7 @@ export function ExpiryBoard({
               shipperName={shipperName}
               picked={picked}
               onPick={select}
+              showKind={mixed}
             />
             <BucketBox
               tone="ok"
@@ -219,6 +184,7 @@ export function ExpiryBoard({
               shipperName={shipperName}
               picked={picked}
               onPick={select}
+              showKind={mixed}
             />
           </div>
         </>
@@ -277,6 +243,7 @@ function BucketBox({
   picked,
   onPick,
   grid = false,
+  showKind = false,
 }: {
   tone: "warn" | "danger" | "ok";
   title: string;
@@ -288,6 +255,7 @@ function BucketBox({
   picked: string;
   onPick: (it: Item) => void;
   grid?: boolean;
+  showKind?: boolean;
 }) {
   const s = BUCKET_STYLE[tone];
   return (
@@ -327,7 +295,14 @@ function BucketBox({
           <p style={{ color: colors.muted, textAlign: "center", margin: `${space.md}px 0`, gridColumn: "1 / -1" }}>{empty}</p>
         )}
         {items.map((it) => (
-          <ItemCard key={it.key} item={it} shipperName={shipperName} active={picked === it.key} onClick={() => onPick(it)} />
+          <ItemCard
+            key={it.key}
+            item={it}
+            shipperName={shipperName}
+            active={picked === it.key}
+            onClick={() => onPick(it)}
+            showKind={showKind}
+          />
         ))}
       </div>
     </section>

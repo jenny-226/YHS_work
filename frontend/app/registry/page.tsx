@@ -1,9 +1,10 @@
 "use client";
-// 탭 2. 서류 등록·만료 알림 › 실적 현황 (DESIGN 6-1): 숫자 카드 · 필터 · 실적 표 · 수입신고서·성적서 올리기. 배치만 한다. 담당: YHS
+// 탭 2. 서류 등록·만료 알림 › 실적 현황 (DESIGN 6-1): 숫자 카드 · 필터 · 실적 표 · 수입신고서·성적서 올리기
+// + 해외제조업소·정밀검사 실적 만료 구간 3개(HS 요청 12/02, 수입신고서 등록 내역 대신). 배치만 한다. 담당: YHS
 import { useCallback, useEffect, useState } from "react";
 
 import { DriveSync } from "@/components/registry/DriveSync";
-import { ImportDeclTable } from "@/components/registry/ImportDeclTable";
+import { ExpiryBoard } from "@/components/registry/ExpiryBoard";
 import { RecordTable } from "@/components/registry/RecordTable";
 import { RecordUpload } from "@/components/registry/RecordUpload";
 import { SheetImport } from "@/components/registry/SheetImport";
@@ -30,7 +31,7 @@ export default function RegistryPage() {
   const [error, setError] = useState<unknown>(null);
   const [upload, setUpload] = useState(false);
   const [all, setAll] = useState<PreciseRecord[] | null>(null);
-  const [declKey, setDeclKey] = useState(0);
+  const [boardKey, setBoardKey] = useState(0);
 
   useEffect(() => {
     getShippers()
@@ -61,7 +62,7 @@ export default function RegistryPage() {
   const name = shippers.find((s) => s.shipper_id === shipperId)?.display_name ?? shipperId;
   const changed = useCallback(() => {
     load();
-    setDeclKey((k) => k + 1);
+    setBoardKey((k) => k + 1);
   }, [load]);
   const count = (st: string) => (all ? all.filter((r) => r.status === st).length : null);
 
@@ -79,7 +80,7 @@ export default function RegistryPage() {
       <StatGrid>
         <StatCard label={REGISTRY.stats.all} value={all?.length ?? null} tone="info" />
         <StatCard label={REGISTRY.stats.valid} value={count("유효")} tone="ok" />
-        <StatCard label={REGISTRY.stats.soon} value={count("만료 임박")} tone="warn" href="/registry/alerts/" />
+        <StatCard label={REGISTRY.stats.soon} value={count("만료 임박")} tone="warn" href="/registry/records/" />
         <StatCard label={REGISTRY.stats.expired} value={count("만료")} tone="neutral" />
       </StatGrid>
       <Card>
@@ -127,10 +128,13 @@ export default function RegistryPage() {
       {records && records.length > 0 && <RecordTable records={records} onChanged={changed} />}
       </Card>
 
-      <Card title={REGISTRY.decls.title}>
-        <div style={{ fontSize: font.sm, color: colors.muted, marginBottom: space.sm }}>{REGISTRY.decls.sub}</div>
-        <ImportDeclTable shipperId={shipperId} model={model} reloadKey={declKey} onChanged={load} />
-      </Card>
+      {/* 해외제조업소 · 정밀검사 실적 만료 구간 3개 (HS 요청 12/02: 수입신고서 등록 내역 대신) */}
+      {shipperId && (
+        <Card title={REGISTRY.board.overviewTitle}>
+          <div style={{ fontSize: font.sm, color: colors.muted, marginBottom: space.sm }}>{REGISTRY.board.overviewSub}</div>
+          <ExpiryBoard shipperId={shipperId} shipperName={name} reloadKey={boardKey} kinds={["factory", "record"]} />
+        </Card>
+      )}
 
       {upload && <RecordUpload shipperId={shipperId} shipperName={name} onClose={() => setUpload(false)} onDone={changed} />}
     </div>

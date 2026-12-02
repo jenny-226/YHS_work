@@ -123,7 +123,7 @@ export default function HomePage() {
           <h3 style={{ ...groupTitle, color: "rgba(255, 255, 255, 0.92)" }}>{DASH.sections.registry}</h3>
           <StatGrid>
             <StatCard label={DASH.stats.records} value={records?.length ?? null} hint={DASH.hints.records} tone="info" href="/registry/" />
-            <StatCard label={DASH.stats.recordsSoon} value={recordSoon} hint={DASH.hints.soon} tone={recordSoon ? "warn" : "ok"} href="/registry/alerts/" />
+            <StatCard label={DASH.stats.recordsSoon} value={recordSoon} hint={DASH.hints.soon} tone={recordSoon ? "warn" : "ok"} href="/registry/records/" />
             <StatCard label={DASH.stats.factorySoon} value={factorySoon} hint={DASH.hints.soon} tone={factorySoon ? "warn" : "ok"} href="/registry/factories/" />
           </StatGrid>
           {/* 해외제조업소·정밀검사 마감 패널: 2번 탭 항목 연동, 1개월 이하·3개월 전 조회 (YHS 부품, HS 요청 12/02) */}
@@ -143,7 +143,7 @@ export default function HomePage() {
           </StatGrid>
 
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(260px, 1fr)", gap: space.md, alignItems: "start" }}>
-            <Card title={DASH.sections.upcoming} actions={<Link href="/registry/alerts/">만료 알림 →</Link>}>
+            <Card title={DASH.sections.upcoming} actions={<Link href="/registry/records/">정밀검사 실적 →</Link>}>
               {alerts && alerts.items.length === 0 && <p style={{ color: colors.muted, margin: 0 }}>{DASH.upcomingEmpty}</p>}
               {alerts && alerts.items.length > 0 && (
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
