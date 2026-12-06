@@ -34,7 +34,7 @@ RECORD_FIELDS: tuple[tuple[str, str], ...] = (
     ("materials", "실적 재질"),
     ("sample_parts", "시험성적서 검체"),
     ("applied_on", "신청일"),
-    ("approved_on", "승인일"),
+    ("approved_on", "판정일"),
 )
 
 

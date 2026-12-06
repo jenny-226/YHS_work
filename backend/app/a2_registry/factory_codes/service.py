@@ -116,8 +116,9 @@ def status_for(
     return "유효", days
 
 
-def _discovered() -> dict[str, dict]:
-    """등록 데이터(수입신고서 제품·실적)에서 업소코드 모으기. 더미 제외. code → {name, address, models, source}"""
+def _discovered(shipper_id: str | None = None) -> dict[str, dict]:
+    """등록 데이터(수입신고서 제품·실적)에서 업소코드 모으기. 더미 제외. code → {name, address, models, source}
+    shipper_id를 주면 그 화주의 수입신고서·실적에 적힌 코드만(HS 피드백 12/02: 화주별 조회)."""
     found: dict[str, dict] = {}
 
     def add(code: str, name: str, address: str, models: list[str], source: str) -> None:
@@ -131,7 +132,7 @@ def _discovered() -> dict[str, dict]:
             if m and m not in cur["models"]:
                 cur["models"].append(m)
 
-    for p in store.list_products():
+    for p in store.list_products(shipper_id or None):
         if not product_from_drive(p):
             continue
         code = extract_code(p.get("maker_code"), p.get("maker_name"))
@@ -142,7 +143,7 @@ def _discovered() -> dict[str, dict]:
             [p.get("model", "")],
             "제품 등록",
         )
-    for rec, _ in store.list_records():
+    for rec, _ in store.list_records(shipper_id or None):
         if not from_drive(rec) or record_is_dummy(rec):
             continue
         code = extract_code(rec.factory_code, rec.factory_name)
@@ -150,11 +151,11 @@ def _discovered() -> dict[str, dict]:
     return found
 
 
-def _rows() -> dict[str, dict]:
-    """드라이브 자료에서 찾은 코드만. 저장된 줄(담당자 입력)을 이어 쓰고, 새 코드는 표에 넣는다."""
+def _rows(shipper_id: str | None = None) -> dict[str, dict]:
+    """드라이브 자료에서 찾은 코드만(shipper_id면 그 화주 자료만). 저장된 줄(담당자 입력)을 이어 쓰고, 새 코드는 표에 넣는다."""
     saved = {r["code"]: r for r in store.list_factories() if CODE_RE.fullmatch(r["code"] or "")}
     rows: dict[str, dict] = {}
-    for code, info in _discovered().items():
+    for code, info in _discovered(shipper_id).items():
         if code in saved:
             rows[code] = saved[code]
         cur = rows.get(code)
@@ -243,11 +244,14 @@ def build(row: dict, item: dict | None, looked_up: bool, today: date) -> Factory
     )
 
 
-def list_factories(within_days: int | None = None, today: date | None = None) -> list[FactoryCode]:
-    """전체 목록(식약처는 캐시만 본다). within_days를 주면 그 안에 만료되는 코드만(취소·확인 필요·만료 제외)."""
+def list_factories(
+    within_days: int | None = None, today: date | None = None, shipper_id: str | None = None
+) -> list[FactoryCode]:
+    """목록(식약처는 캐시만 본다). shipper_id면 그 화주 자료에 적힌 코드만.
+    within_days를 주면 그 안에 만료되는 코드만(취소·확인 필요·만료 제외)."""
     today = today or date.today()
     out = []
-    for row in _rows().values():
+    for row in _rows(shipper_id).values():
         if is_dummy(row.get("name"), row.get("address")) or row.get("source") == "samples(가상)":
             continue
         looked_up, item = cached_item(row["code"])

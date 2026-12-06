@@ -1,7 +1,7 @@
 "use client";
 // 해외제조업소 · 정밀검사 마감 항목 공용 계산·카드 (HS 요청 12/01·12/02). 담당: YHS
 // 2번 탭 보드(ExpiryBoard)와 홈 패널(HomeExpiryPanel)이 같은 함수를 써서 두 화면의 항목·구간·라벨이 항상 같다.
-// 만료일은 백엔드 값(실적 승인일 + 5년, 해외제조업소 등록일 + 2년)을 그대로 쓰고, 여기서는 구간·라벨만 나눈다.
+// 만료일은 백엔드 값(실적 판정일 + 5년, 해외제조업소 등록일 + 2년)을 그대로 쓰고, 여기서는 구간·라벨만 나눈다.
 import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -14,9 +14,9 @@ import {
 } from "@/components/registry/businessDays";
 import { Badge, type Tone } from "@/components/ui/Badge";
 import { cardRadius, colors, font, space } from "@/components/ui/tokens";
-import { getFactories, getProducts, getRecords } from "@/lib/api/registry";
+import { getFactories, getRecords } from "@/lib/api/registry";
 import { REGISTRY } from "@/lib/text/registry";
-import type { FactoryCode, ImportDeclItem, PreciseRecord } from "@/lib/types/registry";
+import type { FactoryCode, PreciseRecord } from "@/lib/types/registry";
 
 const B = REGISTRY.board;
 
@@ -33,7 +33,8 @@ export const isDummy = (...texts: (string | null | undefined)[]) =>
   texts.some((t) => t && DUMMY_MARKS.some((m) => t.toUpperCase().includes(m)));
 
 export type Kind = "factory" | "record";
-export type Bucket = "m1" | "m3" | "later" | "expired";
+// check = 만료일 근거 없음(조회 전·실패 포함). 임박 구간·건수에 넣지 않는다(HS 피드백 12/02)
+export type Bucket = "m1" | "m3" | "later" | "expired" | "check";
 export type Label = "urgent" | "warn" | "check" | "ok" | "expired";
 
 export interface Item {
@@ -62,7 +63,7 @@ const LABEL_TONE: Record<Label, Tone> = {
 const LABEL_MARK: Partial<Record<Label, string>> = { urgent: "●", warn: "▲" };
 
 export function classify(today: Date, expires: Date | null): Pick<Item, "bucket" | "label" | "biz" | "cal"> {
-  if (!expires) return { bucket: "m1", label: "check", biz: null, cal: null };
+  if (!expires) return { bucket: "check", label: "check", biz: null, cal: null };
   const cal = calendarDaysUntil(today, expires);
   if (cal < 0) return { bucket: "expired", label: "expired", biz: 0, cal };
   const biz = businessDaysUntil(today, expires);
@@ -93,17 +94,14 @@ export function LabelBadge({ label }: { label: Label }) {
 export function useExpiryItems(shipperId: string, reloadKey = 0) {
   const [records, setRecords] = useState<PreciseRecord[] | null>(null);
   const [factories, setFactories] = useState<FactoryCode[] | null>(null);
-  const [products, setProducts] = useState<ImportDeclItem[]>([]);
   const [error, setError] = useState<unknown>(null);
 
   const load = useCallback(() => {
     if (!shipperId) return;
     setError(null);
     getRecords({ shipperId, status: "" }).then(setRecords).catch(setError);
-    getFactories().then(setFactories).catch(setError);
-    getProducts(shipperId)
-      .then(setProducts)
-      .catch(() => setProducts([]));
+    // 업소코드는 백엔드가 화주로 거른다(그 화주의 수입신고서·실적에 적힌 코드만)
+    getFactories(undefined, shipperId).then(setFactories).catch(setError);
   }, [shipperId]);
 
   useEffect(() => {
@@ -114,12 +112,7 @@ export function useExpiryItems(shipperId: string, reloadKey = 0) {
 
   const items = useMemo<Record<Kind, Item[]>>(() => {
     const recs = (records ?? []).filter((r) => !isDummy(r.factory_name, r.factory_address, ...r.products));
-    // 이 화주와 이어진 업소코드: 화주 실적의 공장 + 화주 수입신고서의 해외제조업소
-    const shipperCodes = new Set<string>([
-      ...recs.map((r) => r.factory_code),
-      ...products.filter((p) => !isDummy(p.maker_name, p.maker_address)).map((p) => p.maker_code),
-    ]);
-    const facs = (factories ?? []).filter((f) => shipperCodes.has(f.code) && !isDummy(f.name, f.address, f.source));
+    const facs = (factories ?? []).filter((f) => !isDummy(f.name, f.address, f.source));
 
     const factoryItems: Item[] = facs.map((f) => {
       const expires = parseDay(f.expires_on);
@@ -150,7 +143,7 @@ export function useExpiryItems(shipperId: string, reloadKey = 0) {
       };
     });
     return { factory: factoryItems.sort(byExpiry), record: recordItems.sort(byExpiry) };
-  }, [records, factories, products, today]);
+  }, [records, factories, today]);
 
   const loading = (records === null || factories === null) && error === null;
   return { items, records: records ?? [], loading, error, reload: load, today };

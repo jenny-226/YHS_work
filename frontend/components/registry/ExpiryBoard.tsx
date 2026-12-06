@@ -1,9 +1,10 @@
 "use client";
 // 해외제조업소 · 정밀검사 만료 구간 보드 (탭 2, HS 요청 12/01·12/02). 담당: YHS
 // - kinds로 보일 종류를 고른다: 실적 현황 = 둘 다 섞어서(종류 표시), 해외제조업소 코드 메뉴 = factory, 정밀검사 실적 메뉴 = record.
-//   해외제조업소 코드(등록일 + 2년) / 정밀검사 실적(승인일 + 5년). 만료일 계산은 백엔드, 이 부품은 구간 나누기와 그리기만.
+//   해외제조업소 코드(등록일 + 2년) / 정밀검사 실적(판정일 + 5년). 만료일 계산은 백엔드, 이 부품은 구간 나누기와 그리기만.
 // - 구간(달력) 3개를 나란히: 1개월 이하 · 3개월 전(1~3개월) · 나머지 유효(3개월 넘음). 구간 머리에 영업일 기준 범위, 항목마다 남은 영업일.
-// - 마감 안 된 항목은 모두 보이고 [항목 선택] 드롭다운으로 하나를 조회, 마감된 항목은 [마감된 항목] 드롭다운에서만 조회.
+// - 처음엔 1개월 이하·3개월 이하·유효를 모두 보이고, [구간] 드롭다운으로 한 구간(만료 포함)만 고른다(HS 피드백 12/02).
+//   만료일 근거가 없는 항목(확인 필요)은 구간에 넣지 않고, 있을 때만 드롭다운에 따로 나온다. 카드를 누르면 상세.
 // - 자료는 드라이브 공유본에서 등록한 실적·수입신고서만(백엔드가 더미를 뺀다. 화면에서도 한 번 더 거른다).
 // - 항목 계산·카드는 expiryItems.tsx(홈 패널과 공용).
 import { useEffect, useState } from "react";
@@ -46,26 +47,25 @@ export function ExpiryBoard({
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
   const [picked, setPicked] = useState("");
-  const [pickedExpired, setPickedExpired] = useState("");
+  const [range, setRange] = useState<Range>("all");
 
   const { items, records: recordList, loading, error, reload: load, today } = useExpiryItems(shipperId, reloadKey);
 
   useEffect(() => {
     setPicked("");
-    setPickedExpired("");
-  }, [shipperId]);
+    setRange("all");
+  }, [shipperId, kinds]);
 
   const mixed = kinds.length > 1;
   const current = mixed ? kinds.flatMap((k) => items[k]).sort(byExpiry) : (items[kinds[0]] ?? []);
   const placeholder = mixed ? B.searchAll : kinds[0] === "factory" ? B.search : B.searchRecord;
   const q = applied.trim().toLowerCase();
   const shown = q ? current.filter((i) => i.search.includes(q)) : current;
-  const live = shown.filter((i) => i.bucket !== "expired");
-  const expired = shown.filter((i) => i.bucket === "expired");
-  const inBucket = (b: Bucket) => live.filter((i) => i.bucket === b);
+  const inBucket = (b: Bucket) => shown.filter((i) => i.bucket === b);
+  const liveCount = inBucket("m1").length + inBucket("m3").length + inBucket("later").length;
+  const checkCount = inBucket("check").length;
 
   const selected = current.find((i) => i.key === picked) ?? null;
-  const selectedExpired = current.find((i) => i.key === pickedExpired) ?? null;
 
   // 구간 머리의 영업일 범위
   const near = addMonths(today, NEAR_MONTHS);
@@ -80,10 +80,8 @@ export function ExpiryBoard({
     check: list.filter((i) => i.label === "check").length,
   });
 
-  const select = (it: Item) => {
-    if (it.bucket === "expired") setPickedExpired(it.key);
-    else setPicked(it.key);
-  };
+  const select = (it: Item) => setPicked(it.key);
+  const showBox = (b: Exclude<Range, "all">) => (range === "all" ? b !== "expired" && b !== "check" : range === b);
 
   return (
     <div>
@@ -102,7 +100,6 @@ export function ExpiryBoard({
         </span>
         <LabelBadge label="urgent" />
         <LabelBadge label="warn" />
-        <LabelBadge label="check" />
         <LabelBadge label="ok" />
       </div>
       <p style={{ fontSize: font.sm, color: colors.muted, margin: `${space.xs}px 0 ${space.md}px` }}>{B.basis(fmtDay(today))}</p>
@@ -121,71 +118,110 @@ export function ExpiryBoard({
 
       {!loading && current.length > 0 && (
         <>
-          {/* 드롭다운: 전체(마감 제외) / 마감된 항목 */}
-          <div style={{ display: "flex", gap: space.md, flexWrap: "wrap", marginBottom: space.md }}>
-            <PickSelect
-              label={B.pick}
-              placeholder={B.pickAll(live.length)}
-              value={picked}
-              items={live}
-              onChange={setPicked}
-            />
-            <PickSelect
-              label={B.expiredLabel}
-              placeholder={B.pickExpired(expired.length)}
-              value={pickedExpired}
-              items={expired}
-              onChange={setPickedExpired}
-            />
-          </div>
+          {/* 구간 드롭다운(HS 피드백 12/02): 처음엔 전체(1개월 이하·3개월 이하·유효), 고르면 그 구간만. 만료도 여기서 */}
+          <label style={{ display: "flex", alignItems: "center", gap: space.sm, fontSize: font.md, marginBottom: space.md }}>
+            <strong style={{ whiteSpace: "nowrap" }}>{B.rangeLabel}</strong>
+            <select
+              value={range}
+              onChange={(e) => {
+                setRange(e.target.value as Range);
+                setPicked("");
+              }}
+              style={{ padding: space.xs + 2, border: `1px solid ${colors.border}`, borderRadius: radius, background: colors.bg, minWidth: 320 }}
+            >
+              <option value="all">{B.range.all(liveCount)}</option>
+              <option value="m1">{B.range.m1(inBucket("m1").length)}</option>
+              <option value="m3">{B.range.m3(inBucket("m3").length)}</option>
+              <option value="later">{B.range.later(inBucket("later").length)}</option>
+              <option value="expired">{B.range.expired(inBucket("expired").length)}</option>
+              {checkCount > 0 && <option value="check">{B.range.check(checkCount)}</option>}
+            </select>
+          </label>
           {selected && <Detail item={selected} shipperName={shipperName} records={recordList} onClose={() => setPicked("")} />}
-          {selectedExpired && (
-            <Detail
-              item={selectedExpired}
-              shipperName={shipperName}
-              records={recordList}
-              onClose={() => setPickedExpired("")}
-            />
-          )}
 
-          {/* 구간 3개: 1개월 이하 → 3개월 전(1~3개월) → 나머지 유효(3개월 넘음) (HS 요청 12/02) */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: space.md, alignItems: "start" }}>
-            <BucketBox
-              tone="danger"
-              title={B.buckets.m1(inBucket("m1").length)}
-              range={B.bizRange(0, nearBiz, fmtDay(today), fmtDay(near))}
-              counts={counts(inBucket("m1"))}
-              items={inBucket("m1")}
-              empty={B.emptyM1}
-              shipperName={shipperName}
-              picked={picked}
-              onPick={select}
-              showKind={mixed}
-            />
-            <BucketBox
-              tone="warn"
-              title={B.buckets.m3(inBucket("m3").length)}
-              range={B.bizRange(nearBiz + 1, farBiz, fmtDay(dayAfter(near)), fmtDay(far))}
-              counts={counts(inBucket("m3"))}
-              items={inBucket("m3")}
-              empty={B.emptyM3}
-              shipperName={shipperName}
-              picked={picked}
-              onPick={select}
-              showKind={mixed}
-            />
-            <BucketBox
-              tone="ok"
-              title={B.buckets.later(inBucket("later").length)}
-              range={B.bizRangeLater(farBiz, fmtDay(dayAfter(far)))}
-              counts={counts(inBucket("later"))}
-              items={inBucket("later")}
-              empty={B.emptyLater}
-              shipperName={shipperName}
-              picked={picked}
-              onPick={select}
-              showKind={mixed}
-            />
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: range === "all" ? "repeat(auto-fit, minmax(300px, 1fr))" : "1fr",
+              gap: space.md,
+              alignItems: "start",
+            }}
+          >
+            {showBox("m1") && (
+              <BucketBox
+                tone="danger"
+                title={B.buckets.m1(inBucket("m1").length)}
+                range={B.bizRange(0, nearBiz, fmtDay(today), fmtDay(near))}
+                counts={counts(inBucket("m1"))}
+                items={inBucket("m1")}
+                empty={B.emptyM1}
+                shipperName={shipperName}
+                picked={picked}
+                onPick={select}
+                grid={range !== "all"}
+                showKind={mixed}
+              />
+            )}
+            {showBox("m3") && (
+              <BucketBox
+                tone="warn"
+                title={B.buckets.m3(inBucket("m3").length)}
+                range={B.bizRange(nearBiz + 1, farBiz, fmtDay(dayAfter(near)), fmtDay(far))}
+                counts={counts(inBucket("m3"))}
+                items={inBucket("m3")}
+                empty={B.emptyM3}
+                shipperName={shipperName}
+                picked={picked}
+                onPick={select}
+                grid={range !== "all"}
+                showKind={mixed}
+              />
+            )}
+            {showBox("later") && (
+              <BucketBox
+                tone="ok"
+                title={B.buckets.later(inBucket("later").length)}
+                range={B.bizRangeLater(farBiz, fmtDay(dayAfter(far)))}
+                counts={counts(inBucket("later"))}
+                items={inBucket("later")}
+                empty={B.emptyLater}
+                shipperName={shipperName}
+                picked={picked}
+                onPick={select}
+                grid={range !== "all"}
+                showKind={mixed}
+              />
+            )}
+            {showBox("expired") && (
+              <BucketBox
+                tone="muted"
+                title={B.expiredBox(inBucket("expired").length)}
+                range={B.expiredRange}
+                counts={counts(inBucket("expired"))}
+                items={inBucket("expired")}
+                empty={B.emptyExpired}
+                shipperName={shipperName}
+                picked={picked}
+                onPick={select}
+                grid
+                showKind={mixed}
+              />
+            )}
+            {showBox("check") && (
+              <BucketBox
+                tone="muted"
+                title={B.checkBox(checkCount)}
+                range={B.checkRange}
+                counts={counts(inBucket("check"))}
+                items={inBucket("check")}
+                empty={B.emptyCheck}
+                shipperName={shipperName}
+                picked={picked}
+                onPick={select}
+                grid
+                showKind={mixed}
+              />
+            )}
           </div>
         </>
       )}
@@ -193,40 +229,11 @@ export function ExpiryBoard({
   );
 }
 
-function PickSelect({
-  label,
-  placeholder,
-  value,
-  items,
-  onChange,
-}: {
-  label: string;
-  placeholder: string;
-  value: string;
-  items: Item[];
-  onChange: (key: string) => void;
-}) {
-  return (
-    <label style={{ display: "flex", alignItems: "center", gap: space.sm, fontSize: font.md, flex: "1 1 320px" }}>
-      <strong style={{ whiteSpace: "nowrap" }}>{label}</strong>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={items.length === 0}
-        style={{ flex: 1, padding: space.xs + 2, border: `1px solid ${colors.border}`, borderRadius: radius, background: colors.bg }}
-      >
-        <option value="">{placeholder}</option>
-        {items.map((i) => (
-          <option key={i.key} value={i.key}>
-            {`${i.code} · ${i.title}${i.expires ? ` · 만료 ${fmtDay(i.expires)}` : ""} · ${B.labels[i.label]}`}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
+type Range = "all" | "m1" | "m3" | "later" | "expired" | "check";
+type Tone = "warn" | "danger" | "ok" | "muted";
 
-const BUCKET_STYLE: Record<"warn" | "danger" | "ok", { bar: string; head: string; text: string }> = {
+const BUCKET_STYLE: Record<Tone, { bar: string; head: string; text: string }> = {
+  muted: { bar: colors.border, head: colors.bg, text: colors.muted },
   warn: { bar: colors.edited, head: colors.editedSoft, text: colors.pillWarnText },
   danger: { bar: colors.mismatch, head: colors.mismatchSoft, text: colors.mismatch },
   ok: { bar: colors.ok, head: colors.okSoft, text: colors.ok },
@@ -245,7 +252,7 @@ function BucketBox({
   grid = false,
   showKind = false,
 }: {
-  tone: "warn" | "danger" | "ok";
+  tone: Tone;
   title: string;
   range: string;
   counts: { urgent: number; warn: number; check: number };

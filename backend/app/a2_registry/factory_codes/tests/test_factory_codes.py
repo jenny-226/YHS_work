@@ -394,3 +394,24 @@ def test_manual_beats_estimate(fields):
         False,
     )
     assert resolve_dates(item, date(2026, 1, 1), None, 2)[1:3] == (date(2028, 1, 1), "담당자 입력")
+
+
+def test_list_by_shipper_only_that_shippers_codes(db):
+    """화주를 고르면 그 화주의 수입신고서·실적에 적힌 업소코드만(HS 피드백 12/02)."""
+    from app.a2_registry.factory_codes import service
+    from app.a2_registry.products.service import save_product
+
+    other = "ZZ000000002"
+    save_product(
+        "B",
+        {
+            "model": "TM-200",
+            "maker_code": other,
+            "maker_name": "OTHER FACTORY",
+            "receipt_no": "202300000002",
+            "origin": "drive",
+        },
+    )
+    assert [f.code for f in service.list_factories(shipper_id="A")] == [CODE]
+    assert [f.code for f in service.list_factories(shipper_id="B")] == [other]
+    assert {f.code for f in service.list_factories()} == {CODE, other}

@@ -65,6 +65,8 @@ def db(tmp_path, monkeypatch):
     store.save_record(rec, "A")
     monkeypatch.setattr(service.rows_service, "list_history", lambda sid: [])
     monkeypatch.setattr(service, "sheet_approvals", lambda sid: ({}, ""))  # 네트워크 금지
+    # 수입식품정보마루 조회도 네트워크 금지(이 출처를 보는 테스트만 따로 바꾼다)
+    monkeypatch.setattr(service.impfood_hist, "lookup", lambda no, force=False: None)
     service._sheet_cache.clear()
     yield store
     get_settings.cache_clear()
@@ -351,6 +353,72 @@ def test_unipass_decision_beats_decl(db, monkeypatch, tmp_path):
     assert info.date_source == "UNIPASS" and astore.verified_date(RECEIPT) == "2023-04-25"
 
 
+def _site(monkeypatch, issued="2022-07-28", calls=None):
+    def fake(no, force=False):
+        if calls is not None:
+            calls.append(no)
+        return {"issued_on": issued, "label": "신고필증발급일자"} if issued else None
+
+    monkeypatch.setattr(service.impfood_hist, "lookup", fake)
+
+
+def test_impfood_date_sets_expiry_when_no_unipass_pdf_decl(db, monkeypatch):
+    """유니패스 키 없음·성적서·수입신고서 날짜 없음 → 수입식품정보마루 신고필증발급일자 + 5년 (HS 요청 12/03)."""
+    from app.a2_registry.records import service as records
+
+    _mock_mode(monkeypatch)
+    _site(monkeypatch, issued="2022-07-28")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "IMPFOOD" and info.state == rules.OK
+    assert "수입식품정보마루" in service.memo_text(info)
+    rec = records.refresh(db.get_record(RECEIPT)[0], TODAY)
+    assert rec.approved_on == "2022-07-28" and rec.expires_on == "2027-07-28"
+
+
+def test_decl_beats_impfood(db, monkeypatch, tmp_path):
+    calls: list[str] = []
+    _mock_mode(monkeypatch)
+    _decl(db, tmp_path, accepted="2022-01-03")
+    _site(monkeypatch, issued="2022-07-28", calls=calls)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "DECL" and calls == []  # 서류 날짜가 있으면 사이트를 부르지 않는다
+
+
+def test_unipass_decision_beats_impfood(db, monkeypatch):
+    calls: list[str] = []
+    _api(monkeypatch)
+    _site(monkeypatch, calls=calls)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "UNIPASS" and calls == []
+
+
+def test_impfood_used_when_notice_not_found(db, monkeypatch):
+    monkeypatch.setattr(
+        service, "_notice", lambda info, no, sid: ("", True)
+    )  # 통지번호를 끝까지 못 찾음
+    _site(monkeypatch, issued="2023-04-25")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.date_source == "IMPFOOD" and astore.verified_date(RECEIPT) == "2023-04-25"
+
+
+def test_impfood_network_error_is_warning_and_check(db, monkeypatch):
+    def boom(no, force=False):
+        raise service.impfood_hist.ImpfoodError("수입식품정보마루 조회 실패(ConnectError)")
+
+    _mock_mode(monkeypatch)
+    monkeypatch.setattr(service.impfood_hist, "lookup", boom)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.state == rules.CHECK and astore.verified_date(RECEIPT) is None
+    assert any("수입식품정보마루" in w for w in info.warnings)
+
+
+def test_impfood_future_date_is_check(db, monkeypatch):
+    _mock_mode(monkeypatch)
+    _site(monkeypatch, issued="2027-01-01")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.state == rules.CHECK and astore.verified_date(RECEIPT) is None
+
+
 def test_check_all_without_unipass_runs_once_a_day(db, monkeypatch, tmp_path):
     _mock_mode(monkeypatch)
     _decl(db, tmp_path)
@@ -381,3 +449,114 @@ def test_alert_stage_and_sent_key_follow_expiry(db, monkeypatch):
     records.update_record(RECEIPT, {"approved_on": "2021-12-20"})
     again = alerts.expiring("A", today=TODAY)[0]
     assert again.expires_on == "2026-12-20" and not again.sent
+
+
+# ── 통지번호 찾기 2번: 화물진행정보(API001) ──
+def _cargo_api(monkeypatch, cargo_xml: dict[str, str], calls: list | None = None):
+    """화물진행정보: params 값(cargMtNo·hblNo·mblNo) → 응답 XML. 검사검역내역: NOTICE만 결과 있음."""
+    from app.core.unipass.client import CARGO_URL
+
+    monkeypatch.setenv("UNIPASS_CARGO_API_KEY", "CARGO123")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+
+    def fake_get(url, params=None, timeout=None):
+        if url == CARGO_URL:
+            key = params.get("cargMtNo") or params.get("hblNo") or params.get("mblNo")
+            if calls is not None:
+                calls.append(("cargo", key))
+            return Resp(cargo_xml.get(key, "<root><tCnt>0</tCnt></root>"))
+        if calls is not None:
+            calls.append(("insp", params["ntfcNo"]))
+        hit = params["ntfcNo"] == NOTICE and params["dgcnt"] == "01"
+        return Resp(XML_HEAD.format(n=1 if hit else 0, decided="20230425", applied="20230410"))
+
+    monkeypatch.setattr(api.httpx, "get", fake_get)
+
+
+def _cargo_xml(*texts: str, cargo_nos: tuple[str, ...] = ()) -> str:
+    dtl = "".join(
+        f"<cargCsclPrgsInfoDtlQryVo><rlbrCn>{t}</rlbrCn></cargCsclPrgsInfoDtlQryVo>" for t in texts
+    )
+    nos = "".join(f"<cargMtNo>{c}</cargMtNo>" for c in cargo_nos)
+    return f"<root><tCnt>1</tCnt>{nos}{dtl}</root>"
+
+
+def test_notices_in_keeps_only_matching_receipt():
+    from xml.etree import ElementTree as ET
+
+    from app.a2_registry.approval import cargo_notice
+
+    root = ET.fromstring(
+        _cargo_xml(
+            "식약처 검사 통지 2CE-2023-7-12345678", "다른 해 2CE2022712345678", "2XY2023099999999"
+        )
+    )
+    assert cargo_notice.notices_in(root, RECEIPT) == [NOTICE]
+
+
+def test_cargo_keys_from_table():
+    from app.core.schema.history import C_BL, C_CARGO
+
+    table = [
+        ["검역 이력"],
+        [C_BL, C_CARGO, C_RECORD],
+        ["BL1", "23ABCD1234I-0001-001", f"{RECEIPT} (2023.04.25)"],
+        ["BL1", "", f"{RECEIPT} (2023.04.25)"],
+        ["BL9", "X", "202399999999"],
+    ]
+    got = service.cargo_keys_from_table(table)
+    assert got[RECEIPT] == {"cargo": ["23ABCD1234I-0001-001"], "bl": ["BL1"]}
+
+
+def test_cargo_finds_notice_before_guessing(db, monkeypatch):
+    from app.a2_registry.records import service as records
+    from app.core.schema.history import C_CARGO
+
+    rows = [Row({C_RECORD: f"{RECEIPT} (2023.04.25)", C_CARGO: "23ABCD1234I-0001-001"})]
+    monkeypatch.setattr(service.rows_service, "list_history", lambda sid: rows)
+    monkeypatch.setattr(service, "_sheet_table", lambda sid: ([], ""))
+    calls: list = []
+    _cargo_api(monkeypatch, {"23ABCD1234I0001001": _cargo_xml(f"검사 통지 {NOTICE}")}, calls)
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.notice_no == NOTICE and info.notice_from == "화물진행정보"
+    assert {c for c in calls if c[0] == "insp"} == {("insp", NOTICE)}  # 맞혀 보기 호출 없음
+    assert records.get_record(RECEIPT).expires_on == "2028-04-25"
+
+
+def test_cargo_by_bl_follows_cargo_numbers(db, monkeypatch):
+    from app.core.schema.history import C_BL
+
+    rows = [Row({C_RECORD: f"{RECEIPT} (2023.04.25)", C_BL: "TESTBL001"})]
+    monkeypatch.setattr(service.rows_service, "list_history", lambda sid: rows)
+    monkeypatch.setattr(service, "_sheet_table", lambda sid: ([], ""))
+    _cargo_api(
+        monkeypatch,
+        {
+            "TESTBL001": _cargo_xml(cargo_nos=("23CARGO0001", "23CARGO0002")),
+            "23CARGO0002": _cargo_xml(f"통지 {NOTICE}"),
+        },
+    )
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.notice_from == "화물진행정보"
+
+
+def test_cargo_without_notice_falls_back_to_guess(db, monkeypatch):
+    from app.core.schema.history import C_CARGO
+
+    rows = [Row({C_RECORD: f"{RECEIPT} (2023.04.25)", C_CARGO: "23ABCD1234I-0001-001"})]
+    monkeypatch.setattr(service.rows_service, "list_history", lambda sid: rows)
+    monkeypatch.setattr(service, "_sheet_table", lambda sid: ([], ""))
+    _cargo_api(monkeypatch, {"23ABCD1234I0001001": _cargo_xml("반입 신고")})
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.notice_no == NOTICE and info.notice_from == "맞혀 보기"
+
+
+def test_no_cargo_key_is_warning_only(db, monkeypatch):
+    """키가 없으면 화물진행정보를 건너뛰고 맞혀 보기로 간다. 못 찾으면 경고가 남는다."""
+    monkeypatch.setattr(service, "MAX_GUESS_PER_RUN", 100000)
+    _api(monkeypatch, answer="none")
+    info = service.lookup(RECEIPT, today=TODAY)
+    assert info.state == rules.CHECK
+    assert any("화물진행정보 키 없음" in w for w in info.warnings)

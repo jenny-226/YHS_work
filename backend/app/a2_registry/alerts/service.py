@@ -225,6 +225,7 @@ DATE_SOURCE_LABEL = {
     "UNIPASS": "유니패스",
     "PDF": "성적서 PDF",
     "DECL": "수입신고서 수리일자",
+    "IMPFOOD": "수입식품정보마루",
     "MANUAL": "담당자 입력",
 }
 

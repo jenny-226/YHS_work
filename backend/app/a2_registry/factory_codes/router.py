@@ -12,7 +12,6 @@ from fastapi import APIRouter
 from app.a2_registry.alerts import service as alerts
 from app.a2_registry.factory_codes import service
 from app.a2_registry.factory_codes.models import FactoryCode, FactoryPatch
-from app.core.config import get_settings
 
 router = APIRouter()
 _started = threading.Event()
@@ -26,16 +25,18 @@ def _startup_check() -> None:
 
 
 def start_check_once() -> None:
-    """프로그램 시작 후 1번만 뒤에서 확인한다(main.py 시작 단계에 넣는 것은 KHS 변경 요청)."""
-    if not _started.is_set() and get_settings().mfds_overseas_maker_api_key:
+    """프로그램 시작 후 1번만 뒤에서 확인한다(main.py 시작 단계에 넣는 것은 KHS 변경 요청).
+    등록·만료일은 수입식품정보마루 화면(키 필요 없음)에서 읽으므로 API 키가 없어도 돈다."""
+    if not _started.is_set():
         _started.set()
         threading.Thread(target=_startup_check, daemon=True).start()
 
 
 @router.get("/factories")
-def list_factories(within_days: int | None = None) -> list[FactoryCode]:
+def list_factories(within_days: int | None = None, shipper_id: str = "") -> list[FactoryCode]:
+    """shipper_id를 주면 그 화주의 수입신고서·실적에 적힌 업소코드만(HS 피드백 12/02)."""
     start_check_once()
-    return service.list_factories(within_days)
+    return service.list_factories(within_days, shipper_id=shipper_id or None)
 
 
 @router.post("/factories/refresh")

@@ -53,8 +53,9 @@ export const previewAlertMail = (shipperId: string) =>
   api<MailPreview>(`/registry/alerts/preview${qs({ shipper_id: shipperId })}`);
 
 // 해외제조업소 코드 갱신 (A2-5)
-export const getFactories = (withinDays?: number) =>
-  api<FactoryCode[]>(`/registry/factories${qs({ within_days: withinDays })}`);
+// shipperId를 주면 그 화주의 수입신고서·실적에 적힌 업소코드만(HS 피드백 12/02)
+export const getFactories = (withinDays?: number, shipperId?: string) =>
+  api<FactoryCode[]>(`/registry/factories${qs({ within_days: withinDays, shipper_id: shipperId })}`);
 
 export const patchFactory = (code: string, changes: { registered_on?: string | null; expires_on?: string | null }) =>
   api<FactoryCode>(`/registry/factories/${encodeURIComponent(code)}`, {

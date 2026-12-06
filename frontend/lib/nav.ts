@@ -47,10 +47,8 @@ export const TABS: readonly Tab[] = [
     label: T.tabs.registry,
     owner: "YHS",
     side: [
+      // 한 화면에서 [해외제조업소 코드 | 정밀검사 실적]을 고른다(HS 요청 12/03: 세부 화면 메뉴 없앰)
       { href: "/registry/", label: T.side.registry.records, icon: "▤" },
-      { href: "/registry/factories/", label: T.side.registry.factories, icon: "⌂" },
-      // 만료 알림 메뉴 → 정밀검사 실적 메뉴 (HS 요청 12/02)
-      { href: "/registry/records/", label: T.side.registry.preciseRecords, icon: "🧪" },
     ],
   },
   {

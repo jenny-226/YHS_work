@@ -1,6 +1,6 @@
 "use client";
-// 실적 표 (DESIGN 6장): 만료 실적은 취소선 + 회색. 행 수정·승인일 조회·서류검사 내역 펼치기. 담당: YHS
-// 빈 필수 칸(해외제조업소 코드·재질·승인일)은 '보완 필요', 칸을 눌러 바로 고친다(HS 요청 12/01).
+// 실적 표 (DESIGN 6장): 만료 실적은 취소선 + 회색. 행 수정·판정일 조회·서류검사 내역 펼치기. 담당: YHS
+// 빈 필수 칸(해외제조업소 코드·재질·판정일)은 '보완 필요', 칸을 눌러 바로 고친다(HS 요청 12/01).
 import { Fragment, useState } from "react";
 
 import { EditableCell } from "@/components/registry/EditableCell";
@@ -84,7 +84,7 @@ function EditDialog({ rec, onClose, onSaved }: { rec: PreciseRecord; onClose: ()
       {field("materials", "재질(재질 코드명, 쉼표로 구분 — 가나다 순으로 저장)")}
       {field("spec_class", "재질 구분(유리제·도자기제·법랑·옹기류)")}
       {field("applied_on", "신청일 YYYY-MM-DD")}
-      {field("approved_on", "승인일 YYYY-MM-DD (만료일 = 승인일 + 5년)")}
+      {field("approved_on", "판정일 YYYY-MM-DD (만료일 = 판정일 + 5년)")}
       {field("products", "실적 인정 모델(쉼표)")}
       {field("product_names", "품명(쉼표, 예: 전기밥솥)")}
       {field("memo", REGISTRY.memo)}

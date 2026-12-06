@@ -18,7 +18,7 @@ from pydantic import Field as PField
 
 from app.a2_registry.approval import rules
 from app.core.config import get_settings
-from app.core.unipass.client import INSPECTION_URL, MFDS_AGENCY
+from app.core.unipass.client import CARGO_URL, INSPECTION_URL, MFDS_AGENCY
 
 MAX_DEGREE = 200  # 차수 상한
 AUTH_RE = re.compile(r"인증|crky|키")
@@ -98,6 +98,14 @@ def query_degree(notice_no: str, degree: int) -> ET.Element:
         },
         key,
     )
+
+
+def query_cargo(params: dict) -> ET.Element:
+    """화물통관진행정보(API001) 1번 조회. params: cargMtNo 또는 hblNo/mblNo + blYy. 키 없으면 AuthError."""
+    key = get_settings().unipass_cargo_api_key
+    if not key:
+        raise AuthError("화물진행정보 키 없음(UNIPASS_CARGO_API_KEY)")
+    return _fetch(CARGO_URL, {"crkyCn": key, **params}, key)
 
 
 def exists(notice_no: str) -> bool:
